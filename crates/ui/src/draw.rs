@@ -293,13 +293,20 @@ pub fn layout(mut commands: Commands, old: Query<Entity, With<Chrome>>, mut view
                 12.,
                 true,
             );
-            let name = if card.tree.leaves().iter().all(|l| l.agent.is_none()) {
-                "Terminal"
+            let leaves = card.tree.leaves();
+            let name = leaves
+                .iter()
+                .find_map(|p| v.page_titles.get(&p.id))
+                .unwrap_or(&card.title);
+            let document = leaves.iter().find_map(|p| p.content.as_ref());
+            let indent = if let Some(doc) = document {
+                c.document_icon(Vec2::new(x + 52., 81.), doc);
+                67.
             } else {
-                &card.title
+                45.
             };
             c.label(
-                rect(x + 45., 62., width - 200., 38.),
+                rect(x + indent, 62., width - indent - 155., 38.),
                 name,
                 if card
                     .tree
@@ -453,6 +460,19 @@ fn pane(c: &mut Canvas, v: &mut View, tree: &Tree, r: Rect, path: &mut Vec<bool>
                     true,
                 );
                 content.min.y += 32.;
+            } else if let Some(PaneContent::Browser(_)) = &p.content {
+                let label = if cfg!(target_os = "macos") {
+                    "Web browser"
+                } else {
+                    "Open this browser pane in Cormac on your Mac"
+                };
+                c.label(
+                    rect(r.min.x + 16., r.center().y - 16., r.width() - 32., 32.),
+                    label,
+                    Tok::Text2,
+                    13.,
+                    true,
+                );
             } else if let Some(agent) = &p.agent {
                 let chat = v.state.chats.get(&id);
                 let permission = chat.and_then(|c| c.permission.as_ref());
@@ -635,8 +655,32 @@ fn overlay(c: &mut Canvas, v: &mut View, o: &Overlay) {
         } else {
             (hint.chars().count() as f32 * 7. + 14.).min(width * 0.34)
         };
+        let indent = if matches!(o, Picker(_)) && matches!(a, OpenPane(..) | NewCard(..)) {
+            let center = Vec2::new(r.min.x + 18., r.center().y);
+            match a {
+                OpenPane(_, doc) => c.document_icon(center, doc),
+                NewCard(_, agent) => c.kind_icon(
+                    center,
+                    agent.is_some(),
+                    if agent.is_some() {
+                        Color::srgb_u8(140, 126, 255)
+                    } else {
+                        Color::srgb_u8(48, 192, 104)
+                    },
+                ),
+                _ => unreachable!(),
+            }
+            36.
+        } else {
+            10.
+        };
         c.label(
-            rect(r.min.x + 10., r.min.y, width - hint_w - 48., 35.),
+            rect(
+                r.min.x + indent,
+                r.min.y,
+                width - hint_w - 38. - indent,
+                35.,
+            ),
             name,
             Tok::Text,
             13.,

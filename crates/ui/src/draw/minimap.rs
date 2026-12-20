@@ -21,6 +21,14 @@ const TOP: f32 = 44.;
 const FOOT: f32 = 12.;
 pub(crate) const LETTERS: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
+fn document_color(doc: &PaneContent) -> Color {
+    match doc {
+        PaneContent::Files(_) => Color::srgb_u8(48, 185, 197),
+        PaneContent::Image(_) => Color::srgb_u8(191, 115, 242),
+        PaneContent::Browser(_) => Color::srgb_u8(54, 150, 255),
+    }
+}
+
 fn accent(index: usize) -> Color {
     const COLORS: [Color; 6] = [
         Color::srgb(0.16, 0.70, 0.52),
@@ -172,8 +180,35 @@ impl Canvas<'_, '_, '_> {
                 delta.y.atan2(delta.x),
             )));
     }
-    // Draw the two SF Symbol equivalents at point size, independent of OS font coverage.
-    fn kind_icon(&mut self, center: Vec2, agent: bool, color: Color) {
+    pub(super) fn document_icon(&mut self, center: Vec2, doc: &PaneContent) {
+        let color = document_color(doc);
+        let pos = |x, y| center + Vec2::new(x, y);
+        let frame = |x, y, w, h| rect(center.x + x, center.y + y, w, h);
+        match doc {
+            PaneContent::Files(_) => {
+                self.plate(frame(-7., -4., 14., 9.5), Color::NONE, 2., color, 1.3);
+                self.plate(frame(-7., -6., 6., 3.), color, 1., Color::NONE, 0.);
+                self.stroke(pos(-6.5, -1.5), pos(6.5, -1.5), color);
+            }
+            PaneContent::Image(_) => {
+                self.plate(frame(-7., -5.8, 14., 11.6), Color::NONE, 2., color, 1.2);
+                self.plate(frame(-4.6, -3.6, 2.4, 2.4), color, 2., Color::NONE, 0.);
+                self.stroke(pos(-6., 3.), pos(-3., 0.), color);
+                self.stroke(pos(-3., 0.), pos(-1., 2.), color);
+                self.stroke(pos(-1., 2.), pos(3., -2.), color);
+                self.stroke(pos(3., -2.), pos(6., 1.), color);
+            }
+            PaneContent::Browser(_) => {
+                self.plate(frame(-6.5, -6.5, 13., 13.), Color::NONE, 7., color, 1.3);
+                self.stroke(pos(-6., 0.), pos(6., 0.), color);
+                for dx in [-2.7, 2.7] {
+                    self.stroke(pos(0., -5.7), pos(dx, 0.), color);
+                    self.stroke(pos(0., 5.7), pos(dx, 0.), color);
+                }
+            }
+        }
+    }
+    pub(super) fn kind_icon(&mut self, center: Vec2, agent: bool, color: Color) {
         let pos = |x, y| center + Vec2::new(x, y);
         if agent {
             for dx in [-1., 1.] {
@@ -382,6 +417,7 @@ impl Tile<'_> {
     fn draw(&self, c: &mut Canvas, r: Rect, n: usize) {
         let leaves = self.card.tree.leaves();
         let agent = leaves.iter().any(|l| l.agent.is_some());
+        let doc = leaves.iter().find_map(|l| l.content.as_ref());
         let alert = leaves.len() == 1 && self.attention(leaves[0].id);
         let active = self.card.tree.contains(self.selected);
         let (border, ink, outline) = if alert {
@@ -417,7 +453,8 @@ impl Tile<'_> {
         c.z = 14;
         c.plate(
             rect(body.min.x + 12., body.min.y + 8., body.width() - 24., 2.),
-            if agent { INDIGO } else { GREEN },
+            doc.map(document_color)
+                .unwrap_or(if agent { INDIGO } else { GREEN }),
             1.,
             Color::NONE,
             0.,
@@ -436,7 +473,11 @@ impl Tile<'_> {
         }
         let icon = c.badge(r.center().x, r.max.y - 12.5, 25., outline);
         c.z = 19;
-        c.kind_icon(icon.center(), agent, ink);
+        if let Some(doc) = doc {
+            c.document_icon(icon.center(), doc)
+        } else {
+            c.kind_icon(icon.center(), agent, ink)
+        }
     }
     fn attention(&self, id: Id) -> bool {
         self.view
@@ -479,8 +520,12 @@ impl Tile<'_> {
                 } else {
                     MUTED
                 };
-                let title = if p.agent.is_some() {
-                    self.card.title.clone()
+                let title = if p.agent.is_some() || p.content.is_some() {
+                    self.view
+                        .page_titles
+                        .get(&p.id)
+                        .unwrap_or(&self.card.title)
+                        .clone()
                 } else {
                     self.view
                         .titles

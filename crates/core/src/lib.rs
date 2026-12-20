@@ -4,6 +4,14 @@ use std::collections::{BTreeMap, HashSet};
 
 pub type Id = u64;
 pub const VERSION: u32 = 1;
+pub const IMAGE_EXTENSIONS: &[&str] = &[
+    "png", "jpg", "jpeg", "gif", "webp", "tiff", "tif", "bmp", "heic", "heif", "avif", "ico",
+    "icns", "svg",
+];
+pub fn is_image_path(path: &str) -> bool {
+    path.rsplit_once('.')
+        .is_some_and(|(_, ext)| IMAGE_EXTENSIONS.iter().any(|e| ext.eq_ignore_ascii_case(e)))
+}
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Agent {
     pub launch: String,
@@ -14,6 +22,90 @@ pub struct Agent {
 pub struct Pane {
     pub id: Id,
     pub agent: Option<Agent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<PaneContent>,
+    /// An explicit working directory for a terminal launched from a file browser.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum PaneContent {
+    Files(String),
+    Image(String),
+    Browser(String),
+}
+impl PaneContent {
+    pub fn location(&self) -> &str {
+        match self {
+            Self::Files(path) | Self::Image(path) | Self::Browser(path) => path,
+        }
+    }
+    fn validate(&self) -> Result<(), String> {
+        let path = self.location();
+        if path.contains('\0') {
+            return Err("Invalid pane location".into());
+        }
+        match self {
+            Self::Files(_) if !path.starts_with('/') => {
+                Err("Choose an absolute folder path".into())
+            }
+            Self::Image(_)
+                if !path.is_empty() && (!path.starts_with('/') || !is_image_path(path)) =>
+            {
+                Err("Choose a supported image file".into())
+            }
+            Self::Browser(_)
+                if !path.is_empty()
+                    && !["https://", "http://", "file:///"]
+                        .iter()
+                        .any(|s| path.starts_with(s)) =>
+            {
+                Err("Unsupported browser address".into())
+            }
+            _ => Ok(()),
+        }
+    }
+    pub fn title(&self) -> String {
+        let name = match self {
+            Self::Files(path) | Self::Image(path) => path
+                .trim_end_matches('/')
+                .rsplit('/')
+                .next()
+                .unwrap_or_default(),
+            Self::Browser(url) => url
+                .split_once("://")
+                .map_or(url.as_str(), |(_, part)| part)
+                .split(['/', '?', '#'])
+                .next()
+                .unwrap_or_default()
+                .rsplit('@')
+                .next()
+                .unwrap_or_default(),
+        };
+        match self {
+            Self::Files(_) => {
+                if name.is_empty() {
+                    "Files".into()
+                } else {
+                    format!("Files · {name}")
+                }
+            }
+            Self::Browser(url) if url.starts_with("file:///") => {
+                url.rsplit('/').next().unwrap_or("Browser").into()
+            }
+            Self::Browser(_) if name.is_empty() => "Browser".into(),
+            Self::Image(_) if name.is_empty() => "Image preview".into(),
+            _ => name.into(),
+        }
+    }
+    pub fn width(&self) -> f32 {
+        match self {
+            Self::Files(_) => 490.,
+            Self::Image(_) => 720.,
+            Self::Browser(_) => 880.,
+        }
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub enum Tree {
@@ -52,9 +144,12 @@ impl Tree {
         }
     }
     pub fn contains(&self, id: Id) -> bool {
+        self.pane(id).is_some()
+    }
+    fn pane(&self, id: Id) -> Option<&Pane> {
         match self {
-            Self::Leaf(p) => p.id == id,
-            Self::Split { first, second, .. } => first.contains(id) || second.contains(id),
+            Self::Leaf(p) => (p.id == id).then_some(p),
+            Self::Split { first, second, .. } => first.pane(id).or_else(|| second.pane(id)),
         }
     }
     pub fn pane_mut(&mut self, id: Id) -> Option<&mut Pane> {
@@ -73,6 +168,8 @@ impl Tree {
                     second: Box::new(Self::Leaf(Pane {
                         id: new,
                         agent: None,
+                        content: None,
+                        cwd: None,
                     })),
                 }
             }
@@ -194,6 +291,16 @@ pub enum Edit {
         after: Option<Id>,
         agent: Option<Agent>,
     },
+    Open {
+        project: Id,
+        after: Option<Id>,
+        content: PaneContent,
+    },
+    TerminalAt {
+        project: Id,
+        after: Option<Id>,
+        cwd: String,
+    },
     Quick(Id),
     Split(Id, Axis),
     ClosePane(Id),
@@ -218,6 +325,33 @@ impl Workspace {
             .iter()
             .find(|p| p.quick == Some(id) || p.card(id).is_some())
     }
+    pub fn pane(&self, id: Id) -> Option<&Pane> {
+        self.projects
+            .iter()
+            .flat_map(|p| &p.cards)
+            .find_map(|c| c.tree.pane(id))
+    }
+    /// Navigation changes the content of a pane without invalidating layout edits.
+    pub fn navigate(&mut self, id: Id, to: PaneContent) -> Result<(), String> {
+        to.validate()?;
+        let card = self
+            .projects
+            .iter_mut()
+            .flat_map(|p| &mut p.cards)
+            .find(|c| c.tree.contains(id))
+            .ok_or("Pane closed")?;
+        let current = card
+            .tree
+            .pane_mut(id)
+            .and_then(|p| p.content.as_mut())
+            .ok_or("Wrong pane type")?;
+        if std::mem::discriminant(current) != std::mem::discriminant(&to) {
+            return Err("Wrong pane type".into());
+        }
+        card.title = to.title();
+        *current = to;
+        Ok(())
+    }
     pub fn pane_mut(&mut self, id: Id) -> Option<&mut Pane> {
         self.projects
             .iter_mut()
@@ -235,9 +369,24 @@ impl Workspace {
                     && p.quick.is_none_or(&mut add)
                     && (p.cards.is_empty() || p.card(p.selected).is_some())
                     && p.cards.iter().all(|c| {
+                        let leaves = c.tree.leaves();
                         add(c.id)
-                            && c.tree.leaves().iter().all(|l| add(l.id))
-                            && c.tree.leaves().iter().filter(|l| l.agent.is_some()).count() <= 1
+                            && leaves.iter().all(|l| {
+                                add(l.id)
+                                    && match (&l.content, &l.agent, &l.cwd) {
+                                        (Some(doc), None, None) => doc.validate().is_ok(),
+                                        (None, None, Some(path)) => {
+                                            path.starts_with('/') && !path.contains('\0')
+                                        }
+                                        (None, _, None) => true,
+                                        _ => false,
+                                    }
+                            })
+                            && leaves
+                                .iter()
+                                .filter(|l| l.agent.is_some() || l.content.is_some())
+                                .count()
+                                <= 1
                     })
             })
     }
@@ -290,6 +439,8 @@ impl Workspace {
             | MoveProject(id, _)
             | CloseProject(id)
             | Quick(id)
+            | Open { project: id, .. }
+            | TerminalAt { project: id, .. }
             | Card { project: id, .. } => {
                 let index = self
                     .projects
@@ -319,26 +470,55 @@ impl Workspace {
                         }
                         focus = p.quick
                     }
-                    Card { after, agent, .. } => {
+                    Card { after, .. } | Open { after, .. } | TerminalAt { after, .. } => {
+                        let (agent, content, cwd) = match e {
+                            Card { agent, .. } => (agent, None, None),
+                            Open { content, .. } => {
+                                content.validate()?;
+                                (None, Some(content), None)
+                            }
+                            TerminalAt { cwd, .. } => {
+                                if !cwd.starts_with('/') || cwd.contains('\0') {
+                                    return Err("Choose an absolute folder path".into());
+                                }
+                                (None, None, Some(cwd))
+                            }
+                            _ => unreachable!(),
+                        };
                         let at = match after {
                             Some(key) => {
                                 p.cards.iter().position(|c| c.id == key).ok_or(missing)? + 1
                             }
                             None => p.cards.len(),
                         };
-                        let title = agent
-                            .as_ref()
-                            .and_then(|a| a.launch.split_whitespace().next())
-                            .and_then(|s| s.rsplit('/').next())
-                            .unwrap_or("Terminal")
-                            .to_string();
+                        let title = if let Some(content) = &content {
+                            content.title()
+                        } else {
+                            agent
+                                .as_ref()
+                                .and_then(|a| a.launch.split_whitespace().next())
+                                .and_then(|s| s.rsplit('/').next())
+                                .unwrap_or("Terminal")
+                                .to_string()
+                        };
                         p.cards.insert(
                             at,
                             crate::Card {
                                 id: new,
                                 title,
-                                width: if agent.is_some() { 760. } else { 640. },
-                                tree: Tree::Leaf(Pane { id: new + 1, agent }),
+                                width: if let Some(content) = &content {
+                                    content.width()
+                                } else if agent.is_some() {
+                                    760.
+                                } else {
+                                    640.
+                                },
+                                tree: Tree::Leaf(Pane {
+                                    id: new + 1,
+                                    agent,
+                                    content,
+                                    cwd,
+                                }),
                             },
                         );
                         self.next += 2;
@@ -371,6 +551,13 @@ impl Workspace {
                     }
                     ClosePane(_) if !matches!(c.tree, Tree::Leaf(_)) => {
                         c.tree.remove(id);
+                        if c.tree
+                            .leaves()
+                            .iter()
+                            .all(|p| p.agent.is_none() && p.content.is_none())
+                        {
+                            c.title = "Terminal".into();
+                        }
                         focus = Some(c.tree.first())
                     }
                     ClosePane(_) => return Err("Use Close Card for the last pane".into()),
@@ -460,6 +647,9 @@ pub enum Command {
     Approve(Id, Id, String),
     Model(Id, String),
     Mode(Id, String),
+    Navigate(Id, PaneContent),
+    List(Id),
+    Image(Id),
     Retry(Id),
     Read(Id),
     Search(Filter),
@@ -479,6 +669,55 @@ pub struct Reply {
     pub focus: Option<Id>,
     pub hits: Option<Vec<Hit>>,
     pub transcript: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<ImagePreview>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listing: Option<DirectoryListing>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileEntry {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    pub is_symlink: bool,
+    pub is_image: bool,
+    pub bytes: u64,
+    pub modified: u64,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectoryListing {
+    pub path: String,
+    pub parent: Option<String>,
+    pub entries: Vec<FileEntry>,
+    pub truncated: bool,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImagePreview {
+    #[serde(with = "pixels")]
+    pub rgba: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    pub original_width: u32,
+    pub original_height: u32,
+    pub bytes: u64,
+    pub format: String,
+    pub previous: Option<String>,
+    pub next: Option<String>,
+    pub position: usize,
+    pub total: usize,
+}
+mod pixels {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use serde::{Deserialize, Deserializer, Serializer};
+    pub fn serialize<S: Serializer>(bytes: &[u8], s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&STANDARD.encode(bytes))
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
+        STANDARD
+            .decode(String::deserialize(d)?)
+            .map_err(serde::de::Error::custom)
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub enum TerminalOp {
@@ -503,6 +742,48 @@ pub trait Client: Send + Sync + 'static {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn documents_survive_navigation_and_splits() {
+        let old: Pane = serde_json::from_str(r#"{"id":3,"agent":null}"#).unwrap();
+        assert_eq!((old.content, old.cwd), (None, None));
+        let mut w = Workspace::default();
+        w.edit(Edit::Project("/tmp".into())).unwrap();
+        let image = w
+            .edit(Edit::Open {
+                project: 1,
+                after: None,
+                content: PaneContent::Image(String::new()),
+            })
+            .unwrap()
+            .unwrap();
+        let revision = w.revision;
+        assert!(
+            w.navigate(image, PaneContent::Browser("https://example.com".into()))
+                .is_err()
+        );
+        w.navigate(image, PaneContent::Image("/tmp/Artwork.HEIC".into()))
+            .unwrap();
+        assert_eq!(w.revision, revision);
+        assert!(is_image_path("/tmp/Artwork.HEIC"));
+        assert_eq!(
+            w.parent(image).unwrap().card(image).unwrap().title,
+            "Artwork.HEIC"
+        );
+        let term = w.edit(Edit::Split(image, Axis::Columns)).unwrap().unwrap();
+        assert!(w.pane(term).unwrap().content.is_none());
+        assert!(w.valid());
+        assert_eq!(
+            serde_json::from_slice::<Workspace>(&serde_json::to_vec(&w).unwrap()).unwrap(),
+            w
+        );
+        w.edit(Edit::ClosePane(image)).unwrap();
+        assert_eq!(
+            w.parent(term).unwrap().card(term).unwrap().title,
+            "Terminal"
+        );
+        assert!(w.valid());
+    }
+
     #[test]
     fn split_close_restore() {
         let mut w = Workspace::default();

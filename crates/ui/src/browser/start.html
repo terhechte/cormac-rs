@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>New page</title>
+<style>
+:root { color-scheme: light dark; --surface:#fafafb; --text:#27292e; --muted:#6d7278; --tint:#15835f; --soft:#15835f12; --border:#0d191118 }
+@media(prefers-color-scheme: dark) {
+ :root { --surface:#151518; --text:#f2f2f4; --muted:#a2a3ae; --tint:#57d3ab; --soft:#58dab513; --border:#ffffff22 }
+}
+* { box-sizing:border-box }
+body { margin:0; display:grid; min-height:100vh; place-items:center; font:14px -apple-system,system-ui,sans-serif; text-align:center; color:var(--text); background:radial-gradient(ellipse at 50% 35%,var(--soft),transparent 60%),var(--surface) }
+main { padding:24px 12px; max-width:380px }
+svg { color:var(--tint) }
+h1 { margin:12px 0 8px; font-size:clamp(17px,5vw,25px); letter-spacing:-.03em; font-weight:600 }
+p { margin:0; color:var(--muted); line-height:1.55 }
+footer { margin-top:28px; font-size:12px; color:var(--muted) }
+kbd { font:500 12px -apple-system,system-ui; border:1px solid var(--border); padding:3px 6px; border-radius:5px; margin-right:6px; color:var(--text) }
+</style>
+<main>
+<svg width="52" height="52" viewBox="0 0 52 52" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+<circle cx="26" cy="26" r="22"/><ellipse cx="26" cy="26" rx="10" ry="22"/><path d="M5 26h42M9 13Q26 20 43 13M9 39Q26 32 43 39"/>
+</svg>
+<h1>Browse the web</h1>
+<p>Enter a URL, a local development address,<br>or a DuckDuckGo search above.</p>
+<footer><kbd>⌘ L</kbd> Focus the address bar</footer>
+</main></html>

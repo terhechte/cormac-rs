@@ -10,7 +10,7 @@ pub fn copy(s: String) {
     #[cfg(target_arch = "wasm32")]
     let _ = s;
 }
-fn paste() -> String {
+pub(super) fn paste() -> String {
     #[cfg(not(target_arch = "wasm32"))]
     if let Ok(mut cb) = arboard::Clipboard::new() {
         return cb.get_text().unwrap_or_default();
@@ -74,7 +74,7 @@ fn map_key(
     };
     None
 }
-fn shortcut(
+pub(super) fn shortcut(
     v: &View,
     key: KeyCode,
     cmd: bool,
@@ -106,7 +106,12 @@ fn shortcut(
         KeyN => Show(Picker(shift)),
         KeyC if shift => NewAgent,
         KeyK => Show(Palette),
+        KeyF if alt => OpenPane(false, PaneContent::Files(String::new())),
         KeyF => Show(Search),
+        #[cfg(target_os = "macos")]
+        KeyT => OpenPane(false, PaneContent::Browser(String::new())),
+        #[cfg(not(target_arch = "wasm32"))]
+        KeyO => PickImage,
         KeyA if shift => Show(Center),
         Period => Show(Map(
             if shift {
@@ -309,6 +314,18 @@ pub fn pointer(
                     .min(max);
                 v.dirty = true
             }
+        } else if keys.any_pressed([
+            KeyCode::ControlLeft,
+            KeyCode::ControlRight,
+            KeyCode::SuperLeft,
+            KeyCode::SuperRight,
+        ]) && target.is_some_and(|(id, _)| {
+            v.state
+                .workspace
+                .pane(id)
+                .is_some_and(|p| matches!(p.content, Some(PaneContent::Image(_))))
+        }) {
+            continue;
         } else if e.x.abs() > e.y.abs() || shift || target.is_none() {
             if !v.max {
                 v.scroll_by(-if e.x.abs() > e.y.abs() { e.x } else { e.y } * scale)
@@ -333,11 +350,13 @@ pub fn pointer(
             .find(|(r, _)| r.contains(pos))
             .map(|(_, a)| a.clone());
         if let Some(a) = hit {
+            v.restore = true;
             match a {
                 Resize(..) | Divide(..) => v.drag = Some(a),
                 _ => v.act(a, &mut port, &mut exit),
             }
         } else if v.overlay.is_some() {
+            v.restore = true;
             v.close()
         } else if pos.y < 50. {
             w.start_drag_move();

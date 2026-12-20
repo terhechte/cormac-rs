@@ -1,5 +1,10 @@
-//! Shared hyperUI workspace. All process and disk operations go through Client.
+//! Shared hyperUI workspace. The host owns shells, agents, file listings and image decoding.
+#[cfg(target_os = "macos")]
+mod browser;
+mod documents;
 mod draw;
+mod files;
+mod images;
 mod input;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -16,8 +21,8 @@ use bevy::{
     winit::{UpdateMode, WinitSettings},
 };
 use cormac_core::{
-    Agent, Axis, Card, Chat, Client, Command, Edit, Filter, Hit, Id, Line, PAGE, Project, Reply,
-    Request, Snapshot, Tree, VERSION,
+    Agent, Axis, Card, Chat, Client, Command, Edit, Filter, Hit, Id, Line, PAGE, PaneContent,
+    Project, Reply, Request, Snapshot, Tree, VERSION,
 };
 use hyperui::{
     HyperUiPlugin,
@@ -62,6 +67,9 @@ struct View {
     drafts: HashMap<Id, PromptRequest>,
     restore: bool,
     titles: HashMap<Id, String>,
+    page_titles: HashMap<Id, String>,
+    files: files::State,
+    images: images::Gallery,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MapScope {
@@ -90,6 +98,9 @@ enum Overlay {
 enum Action {
     Show(Overlay),
     NewAgent,
+    OpenPane(bool, PaneContent),
+    #[cfg(not(target_arch = "wasm32"))]
+    PickImage,
     Dismiss,
     Select(Id),
     Project(Id),
@@ -265,8 +276,10 @@ pub fn workspace_app(client: impl Client<Shell = NetworkShell>) -> App {
                 receive,
                 input::keys,
                 input::pointer,
+                documents::drops,
                 update_titles,
                 draw::layout,
+                images::update,
                 sync_panels,
                 focus,
             )
@@ -278,6 +291,9 @@ pub fn workspace_app(client: impl Client<Shell = NetworkShell>) -> App {
         .add_systems(Last, shutdown);
     #[cfg(target_os = "macos")]
     app.add_systems(PreUpdate, macos::menu.before(receive));
+    #[cfg(target_os = "macos")]
+    app.add_plugins(browser::BrowserPlugin);
+    files::install(&mut app);
     app
 }
 
@@ -360,7 +376,10 @@ fn receive(
             v.pane = p.selected
         }
     }
-    for r in replies {
+    for mut r in replies {
+        if files::receive(v, &mut r) || images::reply(v, &mut r) {
+            continue;
+        }
         if let Some(prompt) = v.drafts.remove(&r.id)
             && r.error.is_none()
         {
@@ -457,7 +476,12 @@ fn sync_panels(
         }
     }
     for p in &v.state.workspace.projects {
-        for id in p.panes().map(|p| p.id).chain(p.quick) {
+        for id in p
+            .panes()
+            .filter(|p| p.content.is_none())
+            .map(|p| p.id)
+            .chain(p.quick)
+        {
             if existing.contains_key(&id) {
                 continue;
             }
@@ -510,6 +534,7 @@ fn focus(
     }
     let Some((entity, Panel(id))) = panels.iter().find(|(_, p)| p.0 == view.active()) else {
         term.0 = None;
+        focus.clear();
         return;
     };
     if view.state.chats.contains_key(id) {

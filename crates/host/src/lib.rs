@@ -1,5 +1,6 @@
 //! Single owner of the running workspace. Both transports use the same dispatcher.
 mod agents;
+mod media;
 mod terminal;
 mod wire;
 use agents::Worker;
@@ -187,6 +188,7 @@ pub fn start(dir: PathBuf, root: PathBuf, scan: bool) -> Result<(Host, Local), S
         terminals: HashMap::new(),
         serial: 1,
         recent: VecDeque::new(),
+        media_slots: Arc::new(tokio::sync::Semaphore::new(2)),
         dirty: None,
     };
     let thread = std::thread::Builder::new()
@@ -249,6 +251,7 @@ struct Actor {
     terminals: HashMap<Id, (u64, terminal::Terminal)>,
     serial: u64,
     recent: VecDeque<(String, Reply)>,
+    media_slots: Arc<tokio::sync::Semaphore>,
     dirty: Option<Instant>,
 }
 impl Actor {
@@ -266,7 +269,12 @@ impl Actor {
             self.dirty = None
         }
     }
-    fn launch(&mut self, id: Id, root: String, agent: Option<Agent>) -> Result<(), String> {
+    fn launch(&mut self, id: Id, root: String, pane: Option<Pane>) -> Result<(), String> {
+        if pane.as_ref().is_some_and(|p| p.content.is_some()) {
+            return Ok(());
+        }
+        let root = pane.as_ref().and_then(|p| p.cwd.clone()).unwrap_or(root);
+        let agent = pane.and_then(|p| p.agent);
         self.serial += 1;
         let generation = self.serial;
         let tx = self.service.tx.clone();
@@ -315,7 +323,7 @@ impl Actor {
         let focus = next.edit(edit)?;
         if let Some(id) = focus.filter(|v| *v >= first) {
             let root = next.parent(id).ok_or("Unknown project")?.root.clone();
-            let a = next.pane_mut(id).and_then(|p| p.agent.clone());
+            let a = next.pane(id).cloned();
             self.launch(id, root, a)?;
         }
         self.state.workspace = next;
@@ -326,6 +334,10 @@ impl Actor {
     fn handle(&mut self, cmd: Command) -> Result<Option<Id>, String> {
         match cmd {
             Command::Change { revision, edit } => return self.change(revision, edit),
+            Command::Navigate(id, to) => {
+                self.state.workspace.navigate(id, to)?;
+                self.dirty();
+            }
             Command::Remember(p, id) => {
                 self.state.workspace.remember(p, id);
                 self.dirty();
@@ -341,11 +353,7 @@ impl Actor {
                     .ok_or("Missing project")?
                     .root
                     .clone();
-                let a = self
-                    .state
-                    .workspace
-                    .pane_mut(id)
-                    .and_then(|p| p.agent.clone());
+                let a = self.state.workspace.pane(id).cloned();
                 self.launch(id, root, a)?;
             }
             Command::Read(id) => {
@@ -384,6 +392,47 @@ impl Actor {
             .find(|(peer, r)| *peer == client && r.id == req.id)
         {
             let _ = reply.send(done.clone());
+            return;
+        }
+        // Keep large, transient replies off the workspace watch channel and replay cache.
+        if let Command::Image(id) | Command::List(id) = req.command {
+            let content = self
+                .state
+                .workspace
+                .pane(id)
+                .and_then(|p| p.content.clone());
+            let slots = self.media_slots.clone();
+            tokio::spawn(async move {
+                let Ok(permit) = slots.acquire_owned().await else {
+                    return;
+                };
+                if reply.is_closed() {
+                    return;
+                }
+                let task = tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    match (req.command, content) {
+                        (Command::Image(_), Some(PaneContent::Image(path))) => {
+                            media::preview(&path).map(|p| result.image = Some(p))
+                        }
+                        (Command::List(_), Some(PaneContent::Files(path))) => {
+                            media::list(&path).map(|d| result.listing = Some(d))
+                        }
+                        _ => Err("Pane is missing or has changed type".into()),
+                    }
+                    .map(|_| result)
+                });
+                let response = task
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|r| r)
+                    .unwrap_or_else(|error| Reply {
+                        id: req.id,
+                        error: Some(error),
+                        ..Default::default()
+                    });
+                let _ = reply.send(response);
+            });
             return;
         }
         if matches!(req.command, Command::Search(_) | Command::Transcript(_)) {
@@ -539,7 +588,7 @@ impl Actor {
         for p in self.state.workspace.projects.clone() {
             for (id, a) in p
                 .panes()
-                .map(|p| (p.id, p.agent.clone()))
+                .map(|p| (p.id, Some(p.clone())))
                 .chain(p.quick.map(|id| (id, None)))
             {
                 if let Err(e) = self.launch(id, p.root.clone(), a) {

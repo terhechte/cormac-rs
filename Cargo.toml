@@ -27,3 +27,9 @@ bevy_ui = { path = "../hyperUI/third_party/bevy_ui-0.20.1" }
 
 [profile.dev]
 debug = 0
+
+[dev-dependencies]
+bevy.workspace = true
+cormac-core.workspace = true
+tempfile = "3"
+serde_json.workspace = true

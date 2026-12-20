@@ -309,6 +309,73 @@ async fn websocket_shares_state_and_recovers() {
             }
             tokio::time::sleep(Duration::from_millis(15)).await;
         }
+        // Open panes locally, then read the same folder and preview over Axum.
+        let svg = dir.path().join("socket.svg");
+        std::fs::write(
+            &svg,
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="3"/>"#,
+        )
+        .unwrap();
+        for (revision, content) in [
+            (4, PaneContent::Files(dir.path().display().to_string())),
+            (5, PaneContent::Image(svg.display().to_string())),
+        ] {
+            let request_id = 2000 + revision;
+            let files = matches!(content, PaneContent::Files(_));
+            let pane = call(
+                &mut local,
+                request_id,
+                Command::Change {
+                    revision,
+                    edit: Edit::Open {
+                        project: 1,
+                        after: None,
+                        content,
+                    },
+                },
+            )
+            .focus
+            .unwrap();
+            let command = if files {
+                Command::List(pane)
+            } else {
+                Command::Image(pane)
+            };
+            let request = Request {
+                version: VERSION,
+                id: request_id,
+                command,
+            };
+            ws.send(Message::Text(
+                serde_json::to_string(&request).unwrap().into(),
+            ))
+            .await
+            .unwrap();
+            loop {
+                if let Message::Text(t) = ws.next().await.unwrap().unwrap() {
+                    let packet: serde_json::Value = serde_json::from_str(&t).unwrap();
+                    if packet["Reply"]["id"] == request_id {
+                        let reply: Reply = serde_json::from_value(packet["Reply"].clone()).unwrap();
+                        assert!(reply.error.is_none());
+                        if files {
+                            assert!(
+                                reply
+                                    .listing
+                                    .unwrap()
+                                    .entries
+                                    .iter()
+                                    .any(|e| e.name == "socket.svg")
+                            );
+                        } else {
+                            let image = reply.image.unwrap();
+                            assert_eq!((image.original_width, image.original_height), (4, 3));
+                            assert!(!image.rgba.is_empty());
+                        }
+                        break;
+                    }
+                }
+            }
+        }
         ws.send(Message::Text("bad".into())).await.unwrap();
         while let Some(Ok(msg)) = ws.next().await {
             if msg.is_close() {
@@ -429,4 +496,109 @@ fn unavailable_agent_id_falls_back_and_other_approval_stays_pending() {
         })
         .unwrap();
     assert!(wait(|| local.reply()).error.is_some());
+}
+#[test]
+fn document_cards_restore_without_shells() {
+    use std::{fs, os::unix::fs::symlink};
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("project");
+    let sub = dir.join("art");
+    fs::create_dir_all(&sub).unwrap();
+    let svg = sub.join("A.svg");
+    fs::write(&svg,r#"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="16"><rect width="32" height="16" fill="red" opacity=".5"/></svg>"#).unwrap();
+    fs::write(sub.join("B.PNG"), b"invalid image").unwrap();
+    fs::write(sub.join(".hidden.jpg"), []).unwrap();
+    symlink(&sub, dir.join("link")).unwrap();
+    let open = || start(temp.path().join("profile"), dir.clone(), false).unwrap();
+    let (host, mut local) = open();
+    let mut revision = 1;
+    let mut edit = |client: &mut Local, e| {
+        let id = call(client, revision, Command::Change { revision, edit: e })
+            .focus
+            .unwrap();
+        revision += 1;
+        id
+    };
+    let card = |content| Edit::Open {
+        project: 1,
+        after: None,
+        content,
+    };
+    let files = edit(
+        &mut local,
+        card(PaneContent::Files(dir.display().to_string())),
+    );
+    let image = edit(
+        &mut local,
+        card(PaneContent::Image(svg.display().to_string())),
+    );
+    let web = edit(&mut local, card(PaneContent::Browser(String::new())));
+    let listing = call(&mut local, 100, Command::List(files)).listing.unwrap();
+    assert!(
+        listing
+            .entries
+            .iter()
+            .any(|e| e.name == "link" && e.is_symlink && e.is_dir)
+    );
+    let folder = PaneContent::Files(sub.display().to_string());
+    let site = PaneContent::Browser("http://localhost:3000/home".into());
+    call(&mut local, 101, Command::Navigate(files, folder.clone()));
+    call(&mut local, 102, Command::Navigate(web, site.clone()));
+    let listing = call(&mut local, 103, Command::List(files)).listing.unwrap();
+    assert!(
+        listing
+            .entries
+            .iter()
+            .any(|e| e.name == "A.svg" && e.is_image)
+    );
+    let reply = call(&mut local, 104, Command::Image(image));
+    let wire = serde_json::to_string(&reply).unwrap();
+    let decoded: Reply = serde_json::from_str(&wire).unwrap();
+    assert_eq!(decoded.image, reply.image);
+    let im = reply.image.unwrap();
+    assert_eq!((im.original_width, im.original_height), (32, 16));
+    assert_eq!(im.rgba.len(), (im.width * im.height * 4) as usize);
+    assert_eq!(im.rgba[..3], [255, 0, 0]);
+    assert!(matches!(im.rgba[3], 127 | 128));
+    assert_eq!((im.position, im.total), (1, 2));
+    assert!(im.next.unwrap().ends_with("B.PNG"));
+    let shell = edit(&mut local, Edit::Split(image, Axis::Rows));
+    let here = edit(
+        &mut local,
+        Edit::TerminalAt {
+            project: 1,
+            after: None,
+            cwd: sub.display().to_string(),
+        },
+    );
+    wait(|| local.shell(shell));
+    for id in [files, image, web] {
+        assert!(local.shell(id).is_none());
+    }
+    drop(local);
+    drop(host);
+    let saved = fs::read_to_string(temp.path().join("profile/workspace.json")).unwrap();
+    assert!(!saved.contains("rgba"));
+    let (_host, mut local) = open();
+    let state = wait(|| local.snapshot()).workspace;
+    assert!(state.valid());
+    assert_eq!(state.pane(web).unwrap().content.as_ref(), Some(&site));
+    assert_eq!(state.pane(files).unwrap().content.as_ref(), Some(&folder));
+    assert_eq!(state.pane(here).unwrap().cwd.as_deref(), sub.to_str());
+    assert!(call(&mut local, 105, Command::Image(image)).image.is_some());
+    for id in [files, image, web] {
+        assert!(local.shell(id).is_none());
+    }
+    let mut term = wait(|| local.shell(here));
+    term.send(ShellRequest::Input(
+        b"test -f A.svg && printf 'ART%s' OPEN\r".to_vec(),
+    ))
+    .unwrap();
+    let mut output = Vec::new();
+    wait(|| {
+        while let Some(bytes) = term.try_read().unwrap() {
+            output.extend(bytes);
+        }
+        output.windows(7).any(|s| s == b"ARTOPEN").then_some(())
+    });
 }

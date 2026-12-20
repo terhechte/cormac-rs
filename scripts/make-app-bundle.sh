@@ -24,6 +24,9 @@ cat > "$out/Info.plist" <<'PLIST'
 <key>CFBundleShortVersionString</key><string>0.1.0</string>
 <key>CFBundleVersion</key><string>1</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>NSAppTransportSecurity</key><dict>
+    <key>NSAllowsLocalNetworking</key><true/>
+</dict>
 </dict></plist>
 PLIST
 codesign --force --sign - Build/Cormac.app

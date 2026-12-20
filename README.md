@@ -1,6 +1,6 @@
 # Cormac for macOS
 
-Cormac keeps terminal and ACP agent cards side by side in a horizontal workspace. Each project has a folder, a tab, a selected pane and an optional Quick Terminal. The Mac owns the processes. Closing the window hides the app and leaves work running. Click Cormac in the Dock to return. Use **⌘Q** to save and shut down.
+Cormac keeps terminals, ACP agents, file browsers, image previews and web pages side by side in a horizontal workspace. Each project has a folder, a tab, a selected pane and an optional Quick Terminal. The Mac owns the processes. Closing the window hides the app and leaves work running. Click Cormac in the Dock to return. Use **⌘Q** to save and shut down.
 
 ## Run
 
@@ -24,6 +24,9 @@ The script builds an ad-hoc signed development app. Pass `release` for an optimi
 | Edit a project’s name, color or position | Click the selected tab |
 | Insert a card after the current card, append at the end | ⌘N, ⇧⌘N |
 | Open the picker with an ACP profile selected | ⇧⌘C |
+| Browse the project folder | ⌥⌘F |
+| Choose an image | ⌘O |
+| Open a web browser | ⌘T |
 | Move between cards or projects | ⌘[ and ⌘], add ⇧ for projects |
 | Move a card | ⌃⌘← or ⌃⌘→ |
 | Resize a card or split | Drag the right card edge or divider |
@@ -37,11 +40,30 @@ The script builds an ad-hoc signed development app. Pass `release` for an optimi
 | Agent Control Center, search sessions | ⇧⌘A, ⌘F |
 | Command palette, shortcuts, settings | ⌘K, ⌘?, ⌘, |
 
-Use the **Current / All** switch to change scope. In Current, you can type a pane number directly for the active card. In All, type a project number, then a card letter. For a split card, type the pane number. Click any visible pane directly or scroll to reveal additional entries. Escape dismisses the overlay. Green bars mark terminals and indigo bars mark agents. Yellow shows focus, cyan identifies a pending pane choice, and blue highlights agent activity that needs attention. Terminal labels use the shell’s window title when available.
+Use the **Current / All** switch to change scope. In Current, you can type a pane number directly for the active card. In All, type a project number, then a card letter. For a split card, type the pane number. Click any visible pane directly or scroll to reveal additional entries. Escape dismisses the overlay. The bars identify terminals in green, agents in indigo, file browsers in teal, images in purple and web pages in blue. Yellow shows focus, cyan identifies a pending pane choice, and blue highlights agent activity that needs attention. Terminal labels use the shell’s window title when available.
 
 Splitting any pane creates a new shell in the project folder. Closing one branch leaves the others running.
 
 Terminals use your normal interactive shell and configuration. Git commands work as usual. Drag to select and use ⌘C or ⌘V. Hold Shift to select through a mouse-aware program. Use **Terminal history** in the palette to view output from the previous clean quit. A relaunched shell starts fresh.
+
+## Files, images and web pages
+
+Choose **File browser**, **Image preview** or **Web browser** in **+ Card**. You can also drop a folder, picture or HTML file from Finder onto the workspace. A drop uses the first item and reuses a matching pane under the pointer. The current folder, image path and last page URL are restored when you relaunch Cormac.
+
+**Files** opens at the project root. Use the breadcrumb trail or back and forward buttons, double-click a folder, or move up with ⌘↑. Type to filter, press Escape to clear and click a column heading to sort. The eye button shows hidden files. ⌘R refreshes the listing, which is limited to 20,000 entries. Shift-click selects a range and ⌘-click toggles individual items. ⌘C copies paths and ⇧⌘R reveals items in Finder. **Terminal here** opens a shell in the displayed folder.
+
+Double-click or press Return to open a picture or HTML file beside Files. Other files open in their default macOS applications. Press Space on a picture to reuse the next image pane if it’s empty or showing the same folder. Return opens a separate card for comparisons.
+
+**Image preview** supports PNG, JPEG, GIF, WebP, TIFF, BMP, HEIC, HEIF, AVIF, ICO, ICNS and SVG. Raster support depends on macOS ImageIO. It displays the first frame and uses a preview up to 4096 pixels on the longest edge. File limits are 128 MiB for raster images and 8 MiB for SVG. SVG previews do not load external files.
+
+| Image action | Keys or gesture |
+| --- | --- |
+| Previous or next image in this folder | ← or → |
+| Fit, actual size | F or 0, 1, double-click to toggle |
+| Zoom around a point | Pinch or ⌘-scroll, + and − zoom from center |
+| Pan, cycle transparency backgrounds, reload | Drag, G, R |
+
+**Web browser** uses a native WebKit view. Press ⌘L to enter a web address, a local development address such as `localhost:3000`, or a DuckDuckGo search. Use ⌘← and ⌘→ to navigate, and ⌘R to reload or stop. The arrow button opens a web page in your default browser. A local HTML document has access to its own file. Use a local development server when it needs nearby stylesheets, scripts or images. Page history is kept while the card is open. The saved URL may contain query parameters, so treat the workspace file as private.
 
 ## ACP
 
@@ -61,7 +83,7 @@ The profile defaults to `~/Library/Application Support/Cormac Rust`. It can cont
 
 | File | Contents |
 | --- | --- |
-| `workspace.json` | Versioned layout, settings, launch commands, selections and session IDs |
+| `workspace.json` | Versioned layout, settings, launch commands, selections, session IDs, paths and page URLs |
 | `history.json` | Last 256 KiB of plain terminal text per pane at clean quit |
 | `conversations.db` | Cormac’s own ACP transcripts saved after turns |
 | `sessions.db` | Rebuildable SQLite FTS5 index including imported text |
@@ -71,12 +93,14 @@ Set `CORMAC_PROFILE` to a separate directory for testing. Set `CORMAC_NO_INDEX=1
 ## Architecture and verification
 
 - `cormac-core` defines the workspace tree, edits, commands, replies, snapshots and client interface.
-- `cormac-host` owns the Tokio runtime, processes, persistence and history workers. The Mac client uses in-process channels. Only the host opens PTYs and starts agents.
-- `cormac-ui` runs the common hyperUI workspace with TerminalPlugin and ConversationPlugin. Each client owns its focus, overlays and scrolling.
+- `cormac-host` owns the Tokio runtime, processes, persistence and history workers. The Mac client uses in-process channels. Folder listings and decoded previews are returned on demand to the requesting client and excluded from workspace snapshots and the replay cache. Only the host opens PTYs and starts agents.
+- `cormac-ui` runs the common hyperUI workspace with TerminalPlugin and ConversationPlugin. Each client owns its focus, overlays and scrolling. Files and image rendering are shared with the WASM build. Embedded WebKit is Mac-only.
 - `cormac-history` contains the provider readers, conversation archive and index.
 - `cormac-web` links the same workspace to a read-only fixture with a terminal bridge and an agent transcript.
 
 The native app opens no listening port. The Axum adapter at `Service::router` is for trusted loopback tests. It checks a bearer token and rejects browser origins. The test peer uses `/v1/ws`, versioned JSON commands and snapshots, and binary terminal frames. Optional `X-Cormac-Client` identifies a retrying peer. The host retains the last 256 control outcomes across peers. A lagging terminal subscriber disconnects. Reconnecting fetches the latest workspace snapshot. Terminal byte replay, a live browser client, asset serving, remote authentication and encrypted connectivity are future work. Do not expose this test router to a network.
+
+The `panes` example uses a temporary profile and keyboard input to render a sample directory and SVG. Run `cargo run --example panes -- /absolute/path/to/output` on macOS to capture `preview.png`.
 
 The integration suite uses Python 3 for a local ACP fixture, Git with a disposable bare remote, real PTYs and an ephemeral loopback socket. It does not need a provider account. Select packages explicitly when formatting so Cargo leaves the sibling checkout alone.
 

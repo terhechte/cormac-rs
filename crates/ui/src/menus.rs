@@ -11,6 +11,24 @@ pub fn commands(v: &View) -> Menu {
         ("New card", "⌘N", Show(Picker(false))),
         ("Append card", "⇧⌘N", Show(Picker(true))),
         ("New agent", "⇧⌘C", NewAgent),
+        (
+            "File browser",
+            "⌥⌘F",
+            OpenPane(false, PaneContent::Files(String::new())),
+        ),
+        (
+            "Image preview",
+            "",
+            OpenPane(false, PaneContent::Image(String::new())),
+        ),
+        #[cfg(not(target_arch = "wasm32"))]
+        ("Open image…", "⌘O", PickImage),
+        #[cfg(target_os = "macos")]
+        (
+            "Web browser",
+            "⌘T",
+            OpenPane(false, PaneContent::Browser(String::new())),
+        ),
         ("Previous card", "⌘[", Step(-1)),
         ("Next card", "⌘]", Step(1)),
         ("Previous project", "⇧⌘[", Tab(-1)),
@@ -66,6 +84,22 @@ pub fn rows(v: &View) -> Menu {
             for (i, p) in settings.profiles.iter().enumerate() {
                 add(p, &(i + 2).to_string(), NewCard(*end, Some(p.clone())))
             }
+            for (slot, (name, content)) in (settings.profiles.len() + 2..).zip([
+                ("File browser", PaneContent::Files(String::new())),
+                ("Image preview", PaneContent::Image(String::new())),
+                #[cfg(target_os = "macos")]
+                ("Web browser", PaneContent::Browser(String::new())),
+            ]) {
+                add(
+                    name,
+                    &if slot <= 10 {
+                        (slot % 10).to_string()
+                    } else {
+                        String::new()
+                    },
+                    OpenPane(*end, content),
+                );
+            }
             add("Add ACP profile…", "", Show(Profile));
         }
         Some(Card(id)) => {
@@ -82,6 +116,14 @@ pub fn rows(v: &View) -> Menu {
                 ("Close pane", Show(Confirm(Edit::ClosePane(*id)))),
                 ("Close card", Show(Confirm(Edit::CloseCard(*id)))),
             ] {
+                if matches!(action, History(_))
+                    && v.state
+                        .workspace
+                        .pane(*id)
+                        .is_some_and(|p| p.content.is_some() || p.agent.is_some())
+                {
+                    continue;
+                }
                 add(name, "", action)
             }
         }
@@ -273,8 +315,12 @@ impl View {
         match action {
             Ignore | Resize(..) | Divide(..) | SelectText(..) => return,
             NewAgent => {
-                self.open(Picker(false));
-                self.choice = 1;
+                if self.state.workspace.settings.profiles.is_empty() {
+                    self.open(Profile)
+                } else {
+                    self.open(Picker(false));
+                    self.choice = 1;
+                }
                 return;
             }
             Show(m) => {
@@ -310,6 +356,28 @@ impl View {
                 #[cfg(not(target_arch = "wasm32"))]
                 if let Some(path) = rfd::FileDialog::new().pick_folder() {
                     self.edit(port, Edit::Project(path.display().to_string()))
+                }
+            }
+            OpenPane(end, mut content) => {
+                if let PaneContent::Files(path) = &mut content
+                    && let Some(p) = self.current()
+                {
+                    path.clone_from(&p.root);
+                }
+                let after = if end { None } else { self.card().map(|c| c.id) };
+                self.edit(
+                    port,
+                    Edit::Open {
+                        project: self.project,
+                        after,
+                        content,
+                    },
+                );
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            PickImage => {
+                if let Some(path) = images::pick_image() {
+                    self.show_document(port, self.pane, PaneContent::Image(path));
                 }
             }
             NewCard(end, agent) => {

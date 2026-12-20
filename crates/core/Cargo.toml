@@ -5,4 +5,5 @@ edition = "2024"
 
 [dependencies]
 serde.workspace = true
+base64 = "0.22"
 serde_json.workspace = true
