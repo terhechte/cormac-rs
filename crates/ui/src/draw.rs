@@ -548,7 +548,11 @@ fn pane(c: &mut Canvas, v: &mut View, tree: &Tree, r: Rect, path: &mut Vec<bool>
                 let status = if files > 0 {
                     format!("{text} · {files} attached")
                 } else {
-                    format!("{text}   {}", agent.model)
+                    [text, &agent.model, &agent.mode, &agent.effort]
+                        .into_iter()
+                        .filter(|v| !v.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("   ·   ")
                 };
                 c.label(
                     rect(r.min.x + 9., r.min.y, r.width() - 170., 30.),
@@ -611,14 +615,23 @@ fn overlay(c: &mut Canvas, v: &mut View, o: &Overlay) {
     }
     let field = matches!(
         o,
-        Palette | Recent | FileSearch | Search | Profile | RenameProject | MacPath(_)
+        Palette
+            | Recent
+            | FileSearch
+            | Search
+            | Agents(agents::Screen::Catalog | agents::Screen::Field(..))
+            | Profile
+            | RenameProject
+            | MacPath(_)
     );
-    let detail = matches!(o, Detail(_));
-    let width = (w - 48.).min(if detail || matches!(o, Search | FileSearch) {
-        780.
-    } else {
-        550.
-    });
+    let detail = matches!(o, Detail(_) | ToolDetail);
+    let width = (w - 48.).min(
+        if detail || matches!(o, Search | FileSearch | Agents(_) | Options(_) | Center) {
+            780.
+        } else {
+            550.
+        },
+    );
     let rows = menus::rows(v);
     let header = if field { 110. } else { 60. };
     let count = (((h - header - 90.) / 38.) as usize).clamp(2, 12);
@@ -650,6 +663,8 @@ fn overlay(c: &mut Canvas, v: &mut View, o: &Overlay) {
         let text = if v.input.is_empty() {
             if matches!(o, Search) {
                 "Search messages    project:   agent:   since:YYYY-MM-DD".into()
+            } else if matches!(o, Agents(agents::Screen::Catalog)) {
+                "Filter agents by name or description…".into()
             } else if matches!(o, FileSearch) {
                 "File or folder name…".into()
             } else if matches!(o, Recent) {
@@ -678,8 +693,8 @@ fn overlay(c: &mut Canvas, v: &mut View, o: &Overlay) {
             false,
         );
     }
-    if let Detail(hit) = o {
-        if let Some(hit) = hit {
+    if detail {
+        if let Detail(Some(hit)) = o {
             c.label(
                 rect(x + 20., y + 49., width - 165., 28.),
                 format!("{}    {}    {}", hit.source, hit.date, hit.folder),

@@ -80,6 +80,74 @@ pub struct Agent {
     pub launch: String,
     pub session: Option<String>,
     pub model: String,
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub effort: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentDefaults {
+    pub name: String,
+    pub model: String,
+    pub mode: String,
+    pub effort: String,
+}
+impl Settings {
+    pub fn profile_name<'a>(&'a self, key: &'a str) -> &'a str {
+        self.preferences
+            .agents
+            .get(key)
+            .map(|p| p.name.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(key)
+    }
+    pub fn agent(&self, launch: String) -> Agent {
+        let p = self
+            .preferences
+            .agents
+            .get(&launch)
+            .cloned()
+            .unwrap_or_default();
+        Agent {
+            launch,
+            session: None,
+            model: p.model,
+            mode: p.mode,
+            effort: p.effort,
+        }
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RegistryEntry {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub source: String,
+    pub requirement: Option<String>,
+    pub installed: Option<String>,
+    pub website: Option<String>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Tool {
+    pub id: String,
+    pub kind: String,
+    pub status: String,
+    pub input: String,
+    pub output: String,
+}
+impl Tool {
+    pub fn edit(&self) -> bool {
+        matches!(self.kind.as_str(), "Edit" | "Delete" | "Move")
+    }
+    pub fn detail(&self) -> String {
+        format!(
+            "{} · {}\n\n{}\n\n{}",
+            self.kind, self.status, self.input, self.output
+        )
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Pane {
@@ -358,6 +426,7 @@ pub struct Preferences {
     pub skip_confirm: bool,
     pub cursor: Cursor,
     pub blink: bool,
+    pub agents: BTreeMap<String, AgentDefaults>,
     pub bindings: BTreeMap<String, String>,
     pub theme: Option<ThemeFile>,
 }
@@ -370,6 +439,7 @@ impl Default for Preferences {
             skip_confirm: false,
             cursor: Cursor::Block,
             blink: true,
+            agents: BTreeMap::new(),
             bindings: BTreeMap::new(),
             theme: None,
         }
@@ -379,6 +449,13 @@ impl Preferences {
     fn valid(&self) -> bool {
         (320..=2560).contains(&self.card_width)
             && (15..=70).contains(&self.quick_height)
+            && self.agents.len() <= 256
+            && self.agents.iter().all(|(k, p)| {
+                k.len() <= 4096
+                    && [&p.name, &p.mode, &p.model, &p.effort]
+                        .iter()
+                        .all(|v| v.len() <= 512)
+            })
             && self.bindings.len() <= 128
             && self
                 .bindings
@@ -655,7 +732,14 @@ impl Workspace {
                         } else {
                             agent
                                 .as_ref()
-                                .and_then(|a| a.launch.split_whitespace().next())
+                                .and_then(|a| {
+                                    let label = self.settings.profile_name(&a.launch);
+                                    if label != a.launch {
+                                        Some(label)
+                                    } else {
+                                        label.split_whitespace().next()
+                                    }
+                                })
                                 .and_then(|s| s.rsplit('/').next())
                                 .unwrap_or("Terminal")
                                 .to_string()
@@ -749,6 +833,8 @@ impl Workspace {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
 pub struct Line {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<Box<Tool>>,
     pub label: String,
     pub text: String,
 }
@@ -766,6 +852,8 @@ pub struct Chat {
     pub attention: bool,
     pub lines: Vec<Line>,
     pub permission: Option<Permission>,
+    #[serde(default)]
+    pub efforts: Vec<(String, String)>,
     pub models: Vec<(String, String)>,
     pub images: bool,
     pub modes: Vec<(String, String)>,
@@ -806,6 +894,11 @@ pub enum Command {
     Approve(Id, Id, String),
     Model(Id, String),
     Mode(Id, String),
+    Effort(Id, String),
+    RestartAgent { pane: Id, fresh: bool },
+    Registry,
+    InstallAgent { id: String, version: String },
+    ProbeAgent(String),
     Navigate(Id, PaneContent),
     List(Id),
     Image(Id),
@@ -829,6 +922,8 @@ pub struct Reply {
     pub id: Id,
     pub error: Option<String>,
     pub focus: Option<Id>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog: Option<Vec<RegistryEntry>>,
     pub hits: Option<Vec<Hit>>,
     pub transcript: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -987,10 +1082,23 @@ pub trait WebAccess: Send + Sync {
     fn devices(&self) -> Devices;
     fn device_action(&mut self, action: DeviceAction) -> Result<(), String>;
 }
+/// Transient WebKit state reported to the same-user CLI.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct DesktopPage {
+    pub title: String,
+    pub loading: bool,
+    pub back: bool,
+    pub forward: bool,
+}
+
 /// Native and remote clients implement this interface without platform dependencies in core.
 pub trait Client: Send + Sync + 'static {
     type Shell;
     fn web_access(&mut self) -> Option<&mut dyn WebAccess> {
+        None
+    }
+    fn desktop_pages(&mut self, _pages: std::collections::HashMap<Id, DesktopPage>) {}
+    fn desktop_focus(&mut self) -> Option<Id> {
         None
     }
     fn snapshot(&mut self) -> Option<Snapshot>;
@@ -1164,6 +1272,8 @@ mod tests {
                     launch: "test".into(),
                     session: None,
                     model: String::new(),
+                    mode: String::new(),
+                    effort: String::new(),
                 }),
             })
             .unwrap()

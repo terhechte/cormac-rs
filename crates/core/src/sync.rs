@@ -42,6 +42,7 @@ impl Chat {
             attention: self.attention,
             lines: Vec::new(),
             permission: self.permission.clone(),
+            efforts: self.efforts.clone(),
             models: self.models.clone(),
             images: self.images,
             modes: self.modes.clone(),
@@ -62,6 +63,7 @@ impl ChatChange {
         let mut append = String::new();
         if let (Some(a), Some(b)) = (old.get(keep), next.lines.get(keep))
             && a.label == b.label
+            && a.tool == b.tool
             && let Some(suffix) = b.text.strip_prefix(&a.text)
         {
             keep += 1;
@@ -160,9 +162,36 @@ mod tests {
     use super::*;
     fn row(text: &str) -> Line {
         Line {
+            tool: None,
             label: "agent".into(),
             text: text.into(),
         }
+    }
+
+    #[test]
+    fn tool_status_and_result_updates_round_trip_without_changing_title() {
+        let mut before = Snapshot::default();
+        let mut line = row("Lookup");
+        line.tool = Some(Box::new(Tool {
+            id: "x".into(),
+            status: "Running".into(),
+            ..Default::default()
+        }));
+        before.chats.entry(3).or_default().lines = vec![line, row("Following message")];
+        let mut next = before.clone();
+        let tool = next.chats.get_mut(&3).unwrap().lines[0]
+            .tool
+            .as_mut()
+            .unwrap();
+        tool.status = "Completed".into();
+        tool.output = "ok".into();
+        let mut seq = 1;
+        assert!(
+            Delta::between(seq, &before, &next)
+                .unwrap()
+                .apply(&mut seq, &mut before)
+        );
+        assert_eq!(before, next);
     }
 
     #[test]

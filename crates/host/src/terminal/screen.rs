@@ -70,6 +70,10 @@ impl Screen {
         std::mem::take(&mut *self.replies.0.lock().unwrap())
     }
 
+    pub fn text(&self) -> String {
+        self.grid
+            .format(FormatOptions::plain().with_scrollback(true))
+    }
     pub fn checkpoint(&self, pane: Id) -> TerminalFrame {
         let mut bytes = Vec::new();
         // Fall back to both screens without older history for style-heavy logs.

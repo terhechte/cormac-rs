@@ -269,13 +269,16 @@ pub fn rows(v: &View) -> menus::Menu {
                 "".into(),
                 Action::Show(Overlay::Profile),
             ));
-            for (i, cmd) in s.profiles.iter().enumerate() {
-                let mut next = s.clone();
-                next.profiles.remove(i);
+            rows.push((
+                "Browse ACP Registry…".into(),
+                "Install".into(),
+                Action::Manage(agents::Task::Browse),
+            ));
+            for cmd in &s.profiles {
                 rows.push((
-                    cmd.clone(),
-                    "Remove".into(),
-                    Action::Change(Edit::Settings(next)),
+                    s.profile_name(cmd).into(),
+                    "Configure".into(),
+                    Action::Show(Overlay::Agents(agents::Screen::Profile(cmd.clone()))),
                 ));
             }
         }

@@ -76,6 +76,10 @@ impl Streams {
             screens: Default::default(),
         }
     }
+    pub fn text(&self, id: Id) -> Option<String> {
+        let screen = self.screens.lock().unwrap().get(&id)?.clone();
+        Some(screen.lock().unwrap().text())
+    }
     fn register(&self, id: Id) -> Arc<Mutex<Screen>> {
         let screen = Screen::new();
         let mut screens = self.screens.lock().unwrap();
@@ -127,10 +131,11 @@ impl Streams {
 pub fn spawn(
     id: Id,
     root: &Path,
+    env: &[(String, String)],
     frames: Streams,
     exit: impl FnOnce(String) + Send + 'static,
 ) -> io::Result<(Terminal, NetworkShell)> {
-    let mut native = NativeShell::spawn_in(root)?;
+    let mut native = NativeShell::spawn_in_with_env(root, env)?;
     let (ui, ShellBridge { requests, output }) = NetworkShell::synchronized();
     let (commands, remote) = mpsc::sync_channel::<Input>(64);
     let stop = Arc::new(AtomicBool::new(false));

@@ -157,6 +157,7 @@ pub fn keys(
                             | FileSearch
                             | Search
                             | RenameProject
+                            | Agents(agents::Screen::Catalog | agents::Screen::Field(..))
                             | Profile
                             | MacPath(_)
                     ) {
@@ -215,7 +216,7 @@ pub fn keys(
                 if !e.repeat {
                     action = map_key(v, project, card, e)
                 }
-            } else if matches!(o, Detail(_)) {
+            } else if matches!(o, Detail(_) | ToolDetail) {
                 if k == ArrowDown {
                     v.skip =
                         (v.skip + 1).min(draw::lines(&v.detail, v.size.x).len().saturating_sub(1))
@@ -250,7 +251,14 @@ pub fn keys(
                     action = rows.get(digit(k).unwrap()).map(|r| r.2.clone())
                 } else if matches!(
                     o,
-                    Palette | Recent | FileSearch | Search | RenameProject | Profile | MacPath(_)
+                    Palette
+                        | Recent
+                        | FileSearch
+                        | Search
+                        | RenameProject
+                        | Agents(agents::Screen::Catalog | agents::Screen::Field(..))
+                        | Profile
+                        | MacPath(_)
                 ) {
                     if k == Backspace {
                         v.input.pop();
@@ -368,7 +376,7 @@ pub fn pointer(
         };
         if let Some(o) = &v.overlay {
             let max = match o {
-                Detail(_) => draw::lines(&v.detail, v.size.x).len(),
+                Detail(_) | ToolDetail => draw::lines(&v.detail, v.size.x).len(),
                 Map(MapScope::Current, _) => v.current().map_or(0, |p| {
                     p.cards
                         .len()

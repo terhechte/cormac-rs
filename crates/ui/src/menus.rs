@@ -56,6 +56,7 @@ pub(super) fn catalog(v: &View) -> Vec<(&'static str, &'static str, Action)> {
         ("Quick Terminal", "⌘`", Quick),
         ("Find project files", "⌘P", Show(FileSearch)),
         ("Search sessions", "⌘F", Show(Search)),
+        ("Browse ACP Registry", "", Manage(agents::Task::Browse)),
         ("Agent Control Center", "⇧⌘A", Show(Center)),
         ("Terminal history", "", History(v.active())),
         ("Close pane", "⌃⌘W", Show(Confirm(Edit::ClosePane(id)))),
@@ -99,6 +100,7 @@ pub fn rows(v: &View) -> Menu {
     let mut add = |name: &str, hint: &str, action| rows.push((name.into(), hint.into(), action));
     let settings = &v.state.workspace.settings;
     match v.overlay.as_ref() {
+        Some(Agents(s)) => return agents::rows(v, s),
         Some(Palette | Help) => return commands(v),
         Some(FileSearch) => {
             if let Some(list) = &v.found {
@@ -147,7 +149,11 @@ pub fn rows(v: &View) -> Menu {
         Some(Picker(end)) => {
             add("Terminal", "1", NewCard(*end, None));
             for (i, p) in settings.profiles.iter().enumerate() {
-                add(p, &(i + 2).to_string(), NewCard(*end, Some(p.clone())))
+                add(
+                    settings.profile_name(p),
+                    &(i + 2).to_string(),
+                    NewCard(*end, Some(p.clone())),
+                )
             }
             for (slot, (name, content)) in (settings.profiles.len() + 2..).zip([
                 ("File browser", PaneContent::Files(String::new())),
@@ -166,6 +172,11 @@ pub fn rows(v: &View) -> Menu {
                 );
             }
             add("Add ACP profile…", "", Show(Profile));
+            add(
+                "Browse ACP Registry…",
+                "Install",
+                Manage(agents::Task::Browse),
+            );
         }
         Some(Card(id)) => {
             for (name, action) in [
@@ -218,11 +229,72 @@ pub fn rows(v: &View) -> Menu {
                         );
                     }
                 }
-                for (key, name) in &c.models {
-                    add(name, "Model", Send(Command::Model(*id, key.clone())))
-                }
-                for (key, name) in &c.modes {
-                    add(name, "Mode", Send(Command::Mode(*id, key.clone())))
+                if let Some(a) = v.state.workspace.pane(*id).and_then(|p| p.agent.as_ref()) {
+                    let tools = c.lines.iter().filter(|l| l.tool.is_some()).count();
+                    if tools > 0 {
+                        add(
+                            "Tool calls and results",
+                            &tools.to_string(),
+                            Show(Agents(agents::Screen::Tools(*id))),
+                        );
+                    }
+                    if c.busy {
+                        add("Stop current turn", "", Send(Command::Cancel(*id)));
+                    } else {
+                        add(
+                            "Reconnect agent",
+                            "Resume session",
+                            Send(Command::RestartAgent {
+                                pane: *id,
+                                fresh: false,
+                            }),
+                        );
+                        add(
+                            "Start new session…",
+                            "",
+                            Show(Agents(agents::Screen::Fresh(*id))),
+                        );
+                        if settings.profiles.contains(&a.launch) {
+                            add(
+                                "Use current choices for new cards",
+                                "Save defaults",
+                                Manage(agents::Task::Defaults(*id)),
+                            );
+                        }
+                        for (key, name) in &c.models {
+                            add(
+                                name,
+                                if *key == a.model {
+                                    "Current model"
+                                } else {
+                                    "Model"
+                                },
+                                Send(Command::Model(*id, key.clone())),
+                            )
+                        }
+                        for (key, name) in &c.efforts {
+                            add(
+                                name,
+                                if *key == a.effort {
+                                    "Current effort"
+                                } else {
+                                    "Effort"
+                                },
+                                Send(Command::Effort(*id, key.clone())),
+                            )
+                        }
+                        for (key, name) in &c.modes {
+                            add(
+                                name,
+                                if *key == c.mode {
+                                    "Current mode"
+                                } else {
+                                    "Mode"
+                                },
+                                Send(Command::Mode(*id, key.clone())),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -244,10 +316,27 @@ pub fn rows(v: &View) -> Menu {
             }
         }
         Some(Center) => {
+            add(
+                "New agent card…",
+                preferences::binding(v, "New agent", "⇧⌘C"),
+                NewAgent,
+            );
+            add(
+                "Browse ACP Registry…",
+                "Install",
+                Manage(agents::Task::Browse),
+            );
             for project in &v.state.workspace.projects {
                 for p in project.panes() {
                     if let Some(c) = v.state.chats.get(&p.id) {
                         let name = &project.card(p.id).unwrap().title;
+                        if let Some(approval) = &c.permission {
+                            add(
+                                &format!("Review · {}", approval.title),
+                                &project.name,
+                                Show(Permission(p.id, approval.id)),
+                            );
+                        }
                         add(
                             &format!("{}  /  {name}", project.name),
                             &c.status,
@@ -321,9 +410,11 @@ pub fn heading(v: &View, o: &Overlay) -> String {
         MacPath(PathUse::Project) => "Open folder on Mac",
         MacPath(PathUse::Image(_)) => "Preview image on Mac",
         MacPath(PathUse::Attachment(_)) => "Attach file from Mac",
+        Agents(s) => return agents::heading(v, s),
         Center => "Agent Control Center",
         Options(_) => "Agent controls",
         Search => "Search sessions",
+        ToolDetail => "Tool input and result",
         Detail(_) => "Session history",
         Card(_) => "Card actions",
         Confirm(_) => "Close and stop running work?",
@@ -384,6 +475,10 @@ impl View {
         let mut remember = false;
         self.dirty = true;
         match action {
+            Manage(task) => {
+                agents::act(self, port, task);
+                return;
+            }
             ToggleVim => {
                 vim::toggle(self);
                 return;
@@ -554,11 +649,7 @@ impl View {
                     Edit::Card {
                         project: self.project,
                         after,
-                        agent: agent.map(|launch| Agent {
-                            launch,
-                            session: None,
-                            model: String::new(),
-                        }),
+                        agent: agent.map(|launch| self.state.workspace.settings.agent(launch)),
                     },
                 );
             }
@@ -596,8 +687,16 @@ impl View {
                     }
                 } else if matches!(self.overlay, Some(Profile)) {
                     let mut s = self.state.workspace.settings.clone();
-                    s.profiles.push(self.input.trim().into());
-                    self.edit(port, Edit::Settings(s))
+                    let key = self.input.trim().to_owned();
+                    if key.is_empty() || key.starts_with("@registry/") || s.profiles.contains(&key)
+                    {
+                        self.error("Enter a unique ACP command".into());
+                        return;
+                    }
+                    s.profiles.push(key.clone());
+                    self.edit(port, Edit::Settings(s));
+                    self.open(Agents(agents::Screen::Profile(key)));
+                    return;
                 } else {
                     self.edit(port, Edit::Rename(self.project, self.input.clone()))
                 }
@@ -718,6 +817,8 @@ impl View {
                                 launch: h.launch,
                                 session: Some(h.session),
                                 model: String::new(),
+                                mode: String::new(),
+                                effort: String::new(),
                             }),
                         },
                     )

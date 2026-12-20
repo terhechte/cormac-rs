@@ -87,6 +87,8 @@ fn fixture() -> Fixture {
             launch: agent.into(),
             session: None,
             model: String::new(),
+            mode: String::new(),
+            effort: String::new(),
         };
         let id = w
             .edit(Edit::Card {

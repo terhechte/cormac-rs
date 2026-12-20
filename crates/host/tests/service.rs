@@ -51,6 +51,8 @@ fn persistent_agent_and_approval() {
         launch: format!("python3 -u '{}/tests/agent.py'", env!("CARGO_MANIFEST_DIR")),
         session: None,
         model: String::new(),
+        mode: String::new(),
+        effort: String::new(),
     };
     let id = call(
         &mut local,
@@ -245,6 +247,8 @@ async fn websocket_shares_state_and_recovers() {
             launch: format!("python3 -u '{}/tests/agent.py'", env!("CARGO_MANIFEST_DIR")),
             session: None,
             model: String::new(),
+            mode: String::new(),
+            effort: String::new(),
         };
         let id = call(
             &mut local,
@@ -463,6 +467,8 @@ fn unavailable_agent_id_falls_back_and_other_approval_stays_pending() {
                         ),
                         session: sid,
                         model: String::new(),
+                        mode: String::new(),
+                        effort: String::new(),
                     }),
                 },
             },
@@ -703,4 +709,172 @@ async fn only_the_current_typist_drives_the_shared_pty_geometry() {
     })
     .await
     .expect("PTY size handoff timed out");
+}
+
+#[test]
+fn managed_session_settings_tool_updates_and_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_host, mut local) = start(dir.path().into(), dir.path().into(), false).unwrap();
+    let launch = format!("python3 -u '{}/tests/agent.py'", env!("CARGO_MANIFEST_DIR"));
+    let mut settings = Settings::default();
+    settings.profiles.push(launch.clone());
+    settings.preferences.agents.insert(
+        launch.clone(),
+        AgentDefaults {
+            name: "Fixture".into(),
+            mode: "edit".into(),
+            effort: "high".into(),
+            ..Default::default()
+        },
+    );
+    let agent = settings.agent(launch.clone());
+    call(
+        &mut local,
+        100,
+        Command::Change {
+            revision: 1,
+            edit: Edit::Settings(settings),
+        },
+    );
+    call(&mut local, 101, Command::ProbeAgent(launch));
+    let id = call(
+        &mut local,
+        102,
+        Command::Change {
+            revision: 2,
+            edit: Edit::Card {
+                project: 1,
+                after: None,
+                agent: Some(agent),
+            },
+        },
+    )
+    .focus
+    .unwrap();
+    let snap = chat(&mut local, id, |c| c.ready && c.mode == "edit");
+    let agent = snap.workspace.pane(id).unwrap().agent.as_ref().unwrap();
+    assert_eq!(agent.effort, "high");
+    assert_eq!(snap.workspace.projects[0].cards[1].title, "Fixture");
+    let sid = agent.session.clone();
+    call(&mut local, 103, Command::Prompt(id, "tools".into(), vec![]));
+    let s = chat(&mut local, id, |c| !c.busy && c.status == "Completed");
+    let tools = s.chats[&id]
+        .lines
+        .iter()
+        .filter_map(|l| l.tool.as_ref())
+        .collect::<Vec<_>>();
+    assert_eq!(tools.len(), 2);
+    assert_eq!(tools[0].status, "Completed");
+    assert!(tools[0].output.contains("Ready to review"));
+    assert!(tools[0].input.contains("sample.txt"));
+    assert!(tools[1].edit());
+    call(
+        &mut local,
+        104,
+        Command::RestartAgent {
+            pane: id,
+            fresh: false,
+        },
+    );
+    let s = chat(&mut local, id, |c| c.status == "Resumed");
+    assert_eq!(
+        s.workspace
+            .pane(id)
+            .unwrap()
+            .agent
+            .as_ref()
+            .unwrap()
+            .session,
+        sid
+    );
+    call(
+        &mut local,
+        105,
+        Command::RestartAgent {
+            pane: id,
+            fresh: true,
+        },
+    );
+    let s = chat(&mut local, id, |c| c.ready && c.status == "Ready");
+    assert_ne!(
+        s.workspace
+            .pane(id)
+            .unwrap()
+            .agent
+            .as_ref()
+            .unwrap()
+            .session,
+        sid
+    );
+    assert!(s.chats[&id].lines.is_empty());
+}
+
+#[test]
+fn control_socket_routes_commands_to_only_its_profile() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = tempfile::tempdir().unwrap();
+    let (host, mut local) = start(dir.path().into(), dir.path().into(), false).unwrap();
+    let socket: std::path::PathBuf =
+        serde_json::from_slice(&std::fs::read(dir.path().join("control.json")).unwrap()).unwrap();
+    assert_eq!(socket.metadata().unwrap().mode() & 0o777, 0o600);
+    let send = |args: &[&str]| {
+        cormac_host::invoke(dir.path(), args.iter().map(|s| s.to_string()).collect())
+    };
+    let state = send(&["state"]);
+    assert_eq!(state["result"]["workspaces"][0]["selected"], 3, "{state}");
+    let opened = send(&["new_web_card", "--url", "https://example.com"]);
+    assert_eq!(opened["result"]["pane"], 5, "{opened}");
+    assert_eq!(local.desktop_focus(), Some(5));
+    assert_eq!(send(&["browser", "navigate", "localhost:8080"])["ok"], true);
+    assert_eq!(
+        send(&["browser", "state"])["result"]["url"],
+        "http://localhost:8080/"
+    );
+    assert_eq!(
+        send(&["browser", "navigate", "javascript:bad()"])["ok"],
+        false
+    );
+    assert_eq!(send(&["close_card", "--card", "4"])["ok"], false);
+    assert_eq!(send(&["close_card", "--card", "4", "--yes"])["ok"], true);
+    assert_eq!(send(&["focus_pane", "--pane", "5"])["ok"], false);
+    assert_eq!(
+        send(&[
+            "settings_set",
+            "--key",
+            "terminal_font_size",
+            "--value",
+            "18"
+        ])["ok"],
+        true
+    );
+    assert_eq!(send(&["settings_get"])["result"]["terminal_font_size"], 18);
+    assert_eq!(
+        send(&[
+            "terminal_insert_text",
+            "--text",
+            "echo CORMAC_$CORMAC_PANE_ID",
+            "--enter"
+        ])["ok"],
+        true
+    );
+    wait(|| {
+        send(&["terminal_read_scrollback"])["result"]["text"]
+            .as_str()
+            .is_some_and(|s| s.contains("CORMAC_3"))
+            .then_some(())
+    });
+    drop(host);
+    assert!(!socket.exists());
+    assert!(!dir.path().join("control.json").exists());
+    assert_eq!(send(&["state"])["ok"], false);
+}
+
+#[test]
+#[ignore = "Fetches the public ACP registry via hyperUI. Does not install any packages."]
+fn live_acp_catalog() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_host, mut local) = start(dir.path().into(), dir.path().into(), false).unwrap();
+    let result = call(&mut local, 100, Command::Registry).catalog.unwrap();
+    assert!(result.iter().any(|entry| entry.requirement.is_none()));
+    println!("{} agents available", result.len());
 }

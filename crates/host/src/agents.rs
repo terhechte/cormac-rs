@@ -10,10 +10,14 @@ use std::path::Path;
 use tokio::sync::{mpsc, oneshot};
 
 // Finder supplies a minimal PATH. Extend it only for the agent and its tools.
-fn agent_launch(command: &str) -> Result<Launch, String> {
-    let mut launch = Launch::custom(command)?;
-    let inherited = std::env::var_os("PATH").unwrap_or_default();
-    let mut paths = std::env::split_paths(&inherited)
+pub fn environment(mut launch: Launch, env: &[(String, String)]) -> Launch {
+    let path = launch
+        .env
+        .get("PATH")
+        .cloned()
+        .or_else(|| std::env::var("PATH").ok())
+        .unwrap_or_default();
+    let mut paths = std::env::split_paths(&path)
         .filter(|p| p.is_absolute())
         .collect::<Vec<_>>();
     if let Some(home) = std::env::home_dir() {
@@ -29,12 +33,19 @@ fn agent_launch(command: &str) -> Result<Launch, String> {
         "/usr/bin".into(),
         "/bin".into(),
     ]);
+    for (key, value) in env {
+        if key == "PATH" {
+            paths.splice(0..0, std::env::split_paths(value));
+        } else {
+            launch.env.insert(key.clone(), value.clone());
+        }
+    }
     if let Ok(path) = std::env::join_paths(paths)
         && let Ok(path) = path.into_string()
     {
         launch.env.insert("PATH".into(), path);
     }
-    Ok(launch)
+    launch
 }
 
 pub struct Worker {
@@ -48,13 +59,14 @@ impl Worker {
         generation: Id,
         root: String,
         agent: cormac_core::Agent,
+        launch: Result<Launch, String>,
         events: mpsc::UnboundedSender<Signal>,
     ) -> Self {
         let (send, commands) = mpsc::channel(8);
         tokio::task::spawn_local(async move {
             let tx = events.clone();
             let engine = Engine::new(Implementation::new("Cormac", env!("CARGO_PKG_VERSION")));
-            let result = match agent_launch(&agent.launch) {
+            let result = match launch {
                 Ok(l) => {
                     engine
                         .session(&l, Path::new(&root), agent.session, commands, move |e| {
@@ -153,6 +165,7 @@ impl Worker {
                 }
                 self.send(Action::Prompt(blocks))?;
                 chat.lines.push(Line {
+                    tool: None,
                     label: "You".into(),
                     text,
                 });
@@ -168,6 +181,10 @@ impl Worker {
             }
             Command::Model(_, m) => self.send(Action::Model(m))?,
             Command::Mode(_, m) => self.send(Action::Mode(m))?,
+            Command::Effort(_, ref m) if !chat.efforts.iter().any(|(id, _)| id == m) => {
+                return Err("Unsupported reasoning effort".into());
+            }
+            Command::Effort(_, m) => self.send(Action::Effort(m))?,
             _ => return Err("Invalid agent command".into()),
         }
         Ok(())
@@ -179,12 +196,14 @@ impl Worker {
                 resumed,
                 images,
                 model,
+                effort,
                 modes,
             } => {
                 let lost = a.session.is_some() && !resumed;
                 if lost {
                     c.lines.clear();
                     c.lines.push(Line {
+                        tool: None,
                         label: "Cormac".into(),
                         text: "Previous session unavailable. Started a new conversation.".into(),
                     })
@@ -208,6 +227,18 @@ impl Worker {
                     }
                     a.model = m.current;
                 }
+                if let Some(m) = effort {
+                    c.efforts = m
+                        .groups
+                        .into_iter()
+                        .flat_map(|g| g.choices)
+                        .map(|v| (v.value, v.label))
+                        .collect();
+                    if m.current != a.effort && c.efforts.iter().any(|(id, _)| *id == a.effort) {
+                        let _ = self.send(Action::Effort(a.effort.clone()));
+                    }
+                    a.effort = m.current;
+                }
                 if let Some(m) = modes {
                     c.mode = m.current_mode_id.to_string();
                     c.modes = m
@@ -215,23 +246,60 @@ impl Worker {
                         .into_iter()
                         .map(|m| (m.id.to_string(), m.name))
                         .collect();
+                    if a.mode != c.mode && c.modes.iter().any(|(id, _)| *id == a.mode) {
+                        let _ = self.send(Action::Mode(a.mode.clone()));
+                    }
+                    a.mode.clone_from(&c.mode);
                 }
             }
             Event::Model(m) => a.model = m,
-            Event::Mode(m) => c.mode = m,
+            Event::Mode(m) => {
+                a.mode.clone_from(&m);
+                c.mode = m
+            }
+            Event::Effort(e) => a.effort = e,
             Event::Update(update) => match update {
                 SessionUpdate::AgentMessageChunk(chunk) => append(c, "Agent", chunk.content),
                 SessionUpdate::UserMessageChunk(chunk) => append(c, "You", chunk.content),
-                SessionUpdate::ToolCall(t) => c.lines.push(Line {
-                    label: "Tool".into(),
-                    text: t.title,
-                }),
+                SessionUpdate::ToolCall(t) => {
+                    let mut line = Line {
+                        label: "Tool".into(),
+                        text: t.title,
+                        tool: Some(Box::new(cormac_core::Tool {
+                            id: t.tool_call_id.to_string(),
+                            ..Default::default()
+                        })),
+                    };
+                    update_tool(
+                        &mut line,
+                        Some(t.kind),
+                        Some(t.status),
+                        t.raw_input,
+                        t.raw_output,
+                        Some(t.content),
+                    );
+                    c.lines.push(line);
+                }
                 SessionUpdate::ToolCallUpdate(t) => {
-                    if let Some(status) = t.fields.status {
+                    let id = t.tool_call_id.to_string();
+                    let f = t.fields;
+                    if let Some(line) = c
+                        .lines
+                        .iter_mut()
+                        .rev()
+                        .find(|line| line.tool.as_ref().is_some_and(|tool| tool.id == id))
+                    {
+                        if let Some(title) = f.title {
+                            line.text = title
+                        }
+                        update_tool(line, f.kind, f.status, f.raw_input, f.raw_output, f.content);
+                    }
+                    if let Some(status) = f.status {
                         c.status = format!("Tool {status:?}")
                     }
                 }
                 SessionUpdate::Plan(plan) => c.lines.push(Line {
+                    tool: None,
                     label: "Plan".into(),
                     text: plan
                         .entries
@@ -240,7 +308,10 @@ impl Worker {
                         .collect::<Vec<_>>()
                         .join("\n"),
                 }),
-                SessionUpdate::CurrentModeUpdate(m) => c.mode = m.current_mode_id.to_string(),
+                SessionUpdate::CurrentModeUpdate(m) => {
+                    c.mode = m.current_mode_id.to_string();
+                    a.mode.clone_from(&c.mode)
+                }
                 _ => {}
             },
             Event::Permission(req, reply) => {
@@ -293,9 +364,70 @@ fn append(c: &mut Chat, label: &str, content: ContentBlock) {
             last.text.push_str(&t.text)
         } else {
             c.lines.push(Line {
+                tool: None,
                 label: label.into(),
                 text: t.text,
             })
         }
+    }
+}
+
+fn bounded(mut text: String) -> String {
+    const LIMIT: usize = 16 * 1024;
+    if text.len() > LIMIT {
+        text.truncate(text.floor_char_boundary(LIMIT));
+        text.push_str("\n… truncated");
+    }
+    text
+}
+
+fn update_tool(
+    line: &mut Line,
+    kind: Option<ToolKind>,
+    status: Option<ToolCallStatus>,
+    input: Option<serde_json::Value>,
+    output: Option<serde_json::Value>,
+    content: Option<Vec<ToolCallContent>>,
+) {
+    let Some(tool) = line.tool.as_mut() else {
+        return;
+    };
+    if let Some(k) = kind {
+        tool.kind = format!("{k:?}");
+    }
+    if let Some(s) = status {
+        tool.status = match s {
+            ToolCallStatus::InProgress => "Running".into(),
+            other => format!("{other:?}"),
+        };
+    }
+    if let Some(v) = input {
+        tool.input = bounded(format!("{v:#}"));
+    }
+    let mut text = String::new();
+    for block in content.unwrap_or_default() {
+        match block {
+            ToolCallContent::Content(c) => {
+                if let ContentBlock::Text(t) = c.content {
+                    text.push_str(&t.text)
+                }
+            }
+            ToolCallContent::Diff(d) => text.push_str(&format!(
+                "{}\nBefore\n{}\nAfter\n{}",
+                d.path.display(),
+                d.old_text.unwrap_or_default(),
+                d.new_text
+            )),
+            _ => continue,
+        }
+        text.push('\n');
+        if text.len() > 16384 {
+            break;
+        }
+    }
+    if !text.is_empty() {
+        tool.output = bounded(text)
+    } else if let Some(v) = output {
+        tool.output = bounded(format!("{v:#}"));
     }
 }

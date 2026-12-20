@@ -1,5 +1,8 @@
 //! Single owner of the running workspace. Both transports use the same dispatcher.
 mod agents;
+mod catalog;
+mod control;
+pub use control::{invoke, invoke_at};
 mod devices;
 mod media;
 mod remote;
@@ -27,6 +30,11 @@ pub use web::WebServer;
 type Shells = Arc<Mutex<HashMap<Id, NetworkShell>>>;
 type Saved = Arc<Mutex<BTreeMap<Id, String>>>;
 enum Signal {
+    Control(
+        Vec<String>,
+        oneshot::Sender<Result<serde_json::Value, String>>,
+    ),
+    Catalog(catalog::Finished),
     Agent(Id, u64, Box<Event>),
     Exit(Id, u64, String),
     Status(String),
@@ -42,6 +50,8 @@ pub struct Service {
     slots: Arc<tokio::sync::Semaphore>,
 }
 pub struct Local {
+    focus: watch::Receiver<Id>,
+    pages: Arc<Mutex<HashMap<Id, DesktopPage>>>,
     profile: PathBuf,
     devices: Option<devices::Server>,
     web: Option<WebServer>,
@@ -54,6 +64,16 @@ pub struct Local {
 }
 impl Client for Local {
     type Shell = NetworkShell;
+    fn desktop_focus(&mut self) -> Option<Id> {
+        self.focus
+            .has_changed()
+            .ok()
+            .filter(|v| *v)
+            .map(|_| *self.focus.borrow_and_update())
+    }
+    fn desktop_pages(&mut self, pages: HashMap<Id, DesktopPage>) {
+        *self.pages.lock().unwrap() = pages;
+    }
     fn web_access(&mut self) -> Option<&mut dyn WebAccess> {
         Some(self)
     }
@@ -127,7 +147,13 @@ impl Drop for Host {
 fn save(path: &Path, value: &impl serde::Serialize) -> std::io::Result<()> {
     use std::io::Write;
     let tmp = path.with_extension("tmp");
-    let mut f = fs::File::create(&tmp)?;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut f = fs::OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .mode(0o600)
+        .open(&tmp)?;
     serde_json::to_writer(&mut f, value)?;
     f.flush()?;
     f.sync_all()?;
@@ -196,7 +222,11 @@ pub fn start(dir: PathBuf, root: PathBuf, scan: bool) -> Result<(Host, Local), S
         slots: Arc::new(tokio::sync::Semaphore::new(4)),
     };
     let shells = Shells::default();
+    let control =
+        control::Endpoint::bind(&dir).map_err(|e| format!("Cannot start Cormac CLI: {e}"))?;
     let local = Local {
+        focus: control.focus.subscribe(),
+        pages: control.pages.clone(),
         profile: dir.clone(),
         devices: None,
         web: None,
@@ -209,6 +239,8 @@ pub fn start(dir: PathBuf, root: PathBuf, scan: bool) -> Result<(Host, Local), S
     };
     let (archive, mut records) = mpsc::unbounded_channel::<(Hit, String)>();
     let actor = Actor {
+        control,
+        catalog: catalog::Catalog::new(&dir),
         archive,
         dir,
         service: service.clone(),
@@ -272,6 +304,8 @@ pub fn start(dir: PathBuf, root: PathBuf, scan: bool) -> Result<(Host, Local), S
     ))
 }
 struct Actor {
+    control: control::Endpoint,
+    catalog: catalog::Catalog,
     archive: mpsc::UnboundedSender<(Hit, String)>,
     dir: PathBuf,
     service: Service,
@@ -311,8 +345,12 @@ impl Actor {
         let generation = self.serial;
         let tx = self.service.tx.clone();
         if let Some(a) = agent {
+            let launch = self
+                .catalog
+                .launch(&a.launch)
+                .map(|l| agents::environment(l, &self.control.environment(id)));
             self.agents
-                .insert(id, Worker::spawn(id, generation, root, a, tx));
+                .insert(id, Worker::spawn(id, generation, root, a, launch, tx));
             self.state.chats.insert(
                 id,
                 Chat {
@@ -324,6 +362,7 @@ impl Actor {
             let (shell, ui) = terminal::spawn(
                 id,
                 Path::new(&root),
+                &self.control.environment(id),
                 self.service.frames.clone(),
                 move |err| {
                     let _ = tx.send(Signal::Exit(id, generation, err));
@@ -388,6 +427,26 @@ impl Actor {
                 let a = self.state.workspace.pane(id).cloned();
                 self.launch(id, root, a)?;
             }
+            Command::RestartAgent { pane: id, fresh } => {
+                if self.state.chats.get(&id).is_some_and(|c| c.busy) {
+                    return Err("Stop the running turn before restarting".into());
+                }
+                let root = self
+                    .state
+                    .workspace
+                    .parent(id)
+                    .ok_or("Unknown project")?
+                    .root
+                    .clone();
+                let pane = self.state.workspace.pane_mut(id).ok_or("Unknown pane")?;
+                let agent = pane.agent.as_mut().ok_or("Not an agent")?;
+                if fresh {
+                    agent.session = None;
+                }
+                let pane = pane.clone();
+                self.launch(id, root, Some(pane))?;
+                self.dirty();
+            }
             Command::Read(id) => {
                 if let Some(chat) = self.state.chats.get_mut(&id) {
                     chat.attention = chat.permission.is_some()
@@ -397,6 +456,7 @@ impl Actor {
             | Command::Cancel(id)
             | Command::Approve(id, ..)
             | Command::Model(id, _)
+            | Command::Effort(id, _)
             | Command::Mode(id, _) => {
                 let chat = self.state.chats.get_mut(&id).ok_or("No such agent")?;
                 self.agents
@@ -424,6 +484,13 @@ impl Actor {
             .find(|(peer, r)| *peer == client && r.id == req.id)
         {
             let _ = reply.send(done.clone());
+            return;
+        }
+        if matches!(
+            &req.command,
+            Command::Registry | Command::InstallAgent { .. } | Command::ProbeAgent(_)
+        ) {
+            self.registry_command(req, reply);
             return;
         }
         // Keep large, transient replies off the workspace watch channel and replay cache.
@@ -542,7 +609,14 @@ impl Actor {
             .agent
             .as_mut()
             .unwrap();
-        let persist = matches!(event, Event::Ready { .. } | Event::Model(_));
+        let persist = matches!(
+            event,
+            Event::Ready { .. }
+                | Event::Model(_)
+                | Event::Mode(_)
+                | Event::Effort(_)
+                | Event::Update(hui_acp::schema::SessionUpdate::CurrentModeUpdate(_))
+        );
         worker.handle(chat, agent, event, self.serial);
         if done && let Some(sid) = agent.session.clone() {
             let launch = agent.launch.clone();
@@ -640,6 +714,7 @@ impl Actor {
     }
 
     async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Signal>, scan: bool) {
+        self.control.start(self.service.tx.clone());
         let stop = Arc::new(AtomicBool::new(false));
         for p in self.state.workspace.projects.clone() {
             for (id, a) in p
@@ -671,6 +746,12 @@ impl Actor {
                     if changed{self.publish();changed=false}
                 }
                 signal=rx.recv()=>match signal{
+                    Some(Signal::Control(args,result))=>{
+                        let response=self.dispatch_inner(args);
+                        if response.is_ok(){self.publish();}
+                        let _=result.send(response);
+                    }
+                    Some(Signal::Catalog(done))=>self.finish_catalog(done),
                     Some(Signal::Call(client,req,reply))=>self.call(client,req,reply),
                     Some(Signal::Input(id,op,reply))=>{let _=reply.send(self.terminals.get(&id).is_some_and(|(_,t)|t.commands.try_send(op).is_ok()));}
                     Some(Signal::Status(status))=>{self.state.indexing=status;changed=true}

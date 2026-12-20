@@ -23,6 +23,21 @@ fn launch() -> Result<(), String> {
     let dir = std::env::var_os("CORMAC_PROFILE")
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join("Library/Application Support/Cormac Rust"));
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--ctl")) {
+        let reply = cormac_host::invoke_at(
+            &dir,
+            std::env::var_os("CORMAC_SOCKET").map(PathBuf::from),
+            std::env::args_os()
+                .skip(2)
+                .map(|s| s.to_string_lossy().into_owned())
+                .collect(),
+        );
+        println!("{reply}");
+        if reply["ok"] != true {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     let mut web = None;
     let mut root = None;
     let mut args = std::env::args_os().skip(1);
@@ -38,7 +53,7 @@ fn launch() -> Result<(), String> {
             }
             Some("--help" | "-h") => {
                 println!(
-                    "Usage: Cormac [--web | --web-port PORT] [PROJECT]\nWeb access is loopback-only. Treat the printed private link like a password."
+                    "Usage: Cormac [--web | --web-port PORT] [PROJECT]\n       Cormac --ctl help\nWeb access is loopback-only. Treat the printed private link like a password."
                 );
                 return Ok(());
             }

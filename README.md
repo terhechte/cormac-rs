@@ -151,7 +151,7 @@ Open **Settings** with ⌘, or the gear button. Tab and Shift-Tab switch section
 - **Appearance** includes Dark, Light and four themes from Swift Cormac. Select a color to enter a six- or eight-digit hex value. Clear it to inherit the fallback. The Mac app imports and exports Cormac v1 JSON themes. Rust applies the workspace, panel, text, accent, status and terminal colors, ANSI palette and card radius. Other color and number entries survive export.
 - **Terminal** adjusts the font size, cursor shape and blinking for existing and new terminals.
 - **Shortcuts** records combinations with Command, Option or Control. Escape cancels. Delete restores the selected default. The command palette and shortcut overview show your current keys. Browser and system shortcuts may take precedence.
-- **Agents** manages ACP launch commands.
+- **Agents** manages [ACP profiles, defaults and registry installs](#acp).
 
 With **Vim keys** enabled, press Control and the semicolon key or click the footer mode button on a non-terminal pane. Press i to return to Insert. Normal mode and selections stay local to each viewer. A terminal always receives its normal keyboard input.
 
@@ -189,11 +189,43 @@ Double-click or press Return to open a picture, PDF or HTML file beside Files. O
 
 ## ACP
 
-Install and authenticate an ACP-compatible program separately. New profiles start with launch commands for `codex-acp`, `claude-agent-acp` and `opencode acp`. Settings lets you add a quoted executable and arguments or remove a profile. Use absolute paths for tools outside PATH, the usual Homebrew locations, `~/.cargo/bin`, `~/.local/bin` and `~/bin`. Cormac invokes the executable directly. Shell substitutions and aliases are unavailable. Keep credentials out of launch arguments.
+Open **Settings → Agents** or press ⇧⌘C and choose **Browse ACP Registry**. Search by name and select an entry to review its version, source and requirements. **Install and verify** runs third-party software on the Mac and checks ACP initialization before registering the profile. Only install agents you trust. Removing a profile leaves downloaded files in place.
 
-Each agent pane owns a long-lived ACP connection. Enter submits, Shift-Enter adds a line, and the stop button cancels the current turn. **Agent** lists advertised models and modes and lets you remove attachments. Attach up to eight files of at most 5 MiB each. UTF-8 files are sent as text and supported images require agent image capability. **Review** shows the agent’s permission options. An approval applies to its specific pending request.
+For a program you already have, add its quoted executable and arguments in **Settings → Agents**. The initial profiles use `codex-acp`, `claude-agent-acp` and `opencode acp`. Cormac invokes the executable directly, without shell expansion or aliases. Use absolute paths for tools outside PATH, the usual Homebrew locations, `~/.cargo/bin`, `~/.local/bin` and `~/bin`. Keep credentials out of launch arguments and authenticate with the provider separately. **Check ACP connection** starts a temporary process and initializes ACP without sending a prompt.
 
-Cormac stores the returned session ID and tries ACP load on restart. A missing session or lack of load support starts a fresh conversation with an explanation. A failed connection exposes **Retry**. Only use agents you trust to operate in the project.
+Each profile can have a display name and defaults for model, mode and reasoning effort. To set defaults from a working session, choose from the options advertised by that agent and select **Use current choices for new cards** in the agent controls. Press ⇧⌘A to switch between agent panes in the Agent Control Center.
+
+Each pane owns a long-lived ACP connection. Enter submits, Shift-Enter adds a line, and the stop button cancels the current turn. Attach up to eight files of at most 5 MiB each. UTF-8 files are sent as text and images require agent image support. **Review** shows the agent’s permission options. An approval applies to its specific pending request.
+
+Expand tool activity in the transcript or open **Tool calls and results** from the agent controls. Select a call to inspect its status, input and result. Cormac limits each input and output preview to 16 KiB. Tool data can contain private text.
+
+Cormac stores the session ID and tries ACP load on restart. A missing session or lack of load support starts a fresh conversation with an explanation. Use **Retry** after a connection failure. When idle, you can reconnect to the saved session or confirm starting a new session in the same pane.
+
+## Local automation
+
+In a Cormac terminal, run `cormac-rs help`. The app adds a launcher to the environment of terminals and ACP agents. Use `"$CORMAC_CTL"` for its absolute path if your shell changes PATH or you also use Swift Cormac. `$CORMAC_PANE_ID` identifies the calling pane. From another terminal, run `./Build/Cormac.app/Contents/MacOS/Cormac --ctl help` and replace `help` with any action below.
+
+```sh
+cormac-rs state
+cormac-rs new_workspace --path .
+cormac-rs new_card --kind terminal --position end
+cormac-rs terminal_insert_text --text 'pwd' --enter
+cormac-rs terminal_read_scrollback
+cormac-rs new_web_card --url https://example.com
+cormac-rs browser state
+cormac-rs browser navigate localhost:3000
+cormac-rs profiles
+cormac-rs new_agent_card --profile codex-acp
+cormac-rs send_agent_prompt --text 'Summarize this project' --attach README.md
+cormac-rs agent_state
+cormac-rs settings_set --key terminal_font_size --value 16
+```
+
+Each command returns JSON with `ok`, `result` and `error`. Use IDs from `state` with `--workspace`, `--card` or `--pane` to avoid depending on the remembered selection. For example, `"$CORMAC_CTL" terminal_read_scrollback --pane "$CORMAC_PANE_ID"` reads the current terminal. Close actions require an explicit target and `--yes`. Use `restart_agent` to reconnect or `restart_agent --fresh --yes` for a new conversation. Managed profile keys use `@registry/<id>`.
+
+Terminal input queues the supplied bytes and adds Return only with `--enter`. Browser inspection reports the URL and, when available, the Mac WebKit title, loading state and history controls. It does not inspect the DOM or simulate page interactions.
+
+The running Mac app accepts local commands from the same user over a private Unix socket. The CLI uses `CORMAC_SOCKET` when set, otherwise it reads the socket path from the active profile. Set `CORMAC_PROFILE` to target a separate profile. These commands can operate other panes in that profile. The socket is independent of the web and iroh listeners.
 
 ## Search and saved data
 
@@ -207,6 +239,8 @@ The profile defaults to `~/Library/Application Support/Cormac Rust`. It can cont
 | --- | --- |
 | `devices.json` | Private iroh host identity, trusted client URL and device public keys |
 | `workspace.json` | Versioned layout, settings, launch commands, selections, session IDs, paths and page URLs |
+| `agents.json` and `Agents/` | Private registry launch details and managed downloads |
+| `control.json` | Path to the running host’s local automation socket |
 | `history.json` | Last 256 KiB of plain terminal text per pane at clean quit |
 | `conversations.db` | Cormac’s own ACP transcripts saved after turns |
 | `sessions.db` | Rebuildable SQLite FTS5 index including imported text |
@@ -237,6 +271,9 @@ The integration suite uses Python 3 for a local ACP fixture, Git with a disposab
 ```sh
 cargo fmt -p Cormac -p cormac-core -p cormac-host -p cormac-ui -p cormac-history -p cormac-web -p cormac-link -- --check
 cargo test --locked --workspace
+# Optional registry fetch and initialize-only check of an installed ACP executable
+cargo test --locked -p cormac-host --test service live_acp_catalog -- --ignored
+CORMAC_TEST_ACP=codex-acp cargo test --locked -p cormac-host --lib live_probe -- --ignored
 # Optional end-to-end rendering and input test with a local Chromium installation
 cargo test --locked -p cormac-host --test web host_browser -- --ignored
 cargo clippy --locked --workspace --all-targets -- -D warnings

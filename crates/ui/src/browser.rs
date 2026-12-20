@@ -806,6 +806,7 @@ fn layout(
     let active = v.active();
     let mut changes = vec![];
     let mut titles = HashMap::new();
+    let mut page_info = HashMap::new();
     let focus_requested = ADDRESS.take();
     let ws = &v.state.workspace;
     // Let WebKit handle every key that isn't an active Cormac shortcut.
@@ -896,7 +897,20 @@ fn layout(
                 );
             }
         }
+        // SAFETY: Only read properties of the live WKWebView on the main thread.
+        unsafe {
+            page_info.insert(
+                p.id,
+                cormac_core::DesktopPage {
+                    title: titles.get(&p.id).cloned().unwrap_or_default(),
+                    loading: page.web.isLoading(),
+                    back: page.web.canGoBack(),
+                    forward: page.web.canGoForward(),
+                },
+            );
+        }
     }
+    port.0.desktop_pages(page_info);
     if route.active.is_none() && before.is_some() {
         native.makeFirstResponder(Some(parent));
     }

@@ -1,4 +1,5 @@
 //! Shared hyperUI workspace. The host owns shells, agents, file listings and image decoding.
+mod agents;
 #[cfg(target_os = "macos")]
 mod browser;
 #[cfg(target_arch = "wasm32")]
@@ -46,6 +47,7 @@ struct View {
     state: Snapshot,
     received_state: bool,
     preferences: preferences::State,
+    manager: agents::Manager,
     vim: vim::State,
     #[cfg(target_os = "macos")]
     web_enabled: bool,
@@ -112,9 +114,11 @@ enum Overlay {
     MacPath(PathUse),
     Confirm(Edit),
     Center,
+    Agents(agents::Screen),
     Options(Id),
     Search,
     Detail(Option<Hit>),
+    ToolDetail,
     Permission(Id, Id),
     Card(Id),
 }
@@ -130,6 +134,7 @@ enum PathUse {
 enum Action {
     Show(Overlay),
     Preference(preferences::Control),
+    Manage(agents::Task),
     OpenRecent(String),
     FoundFile(usize),
     ProjectTab(Id),
@@ -292,6 +297,9 @@ impl View {
                 .saturating_sub(visible / 2)
                 .min(p.cards.len().saturating_sub(visible));
         }
+        if let Overlay::Agents(s) = &m {
+            self.input = agents::prefill(self, s);
+        }
         self.overlay = Some(m);
     }
     fn scroll_by(&mut self, amount: f32) {
@@ -439,6 +447,9 @@ fn receive(
                         || old.permission != chat.permission
                         || old.models != chat.models
                         || old.modes != chat.modes
+                        || old.efforts != chat.efforts
+                        || (matches!(v.overlay, Some(Overlay::Agents(_) | Overlay::Options(_)))
+                            && old.lines != chat.lines)
                         || old.mode != chat.mode
                 })
             })
@@ -467,8 +478,12 @@ fn receive(
             v.pane = p.selected
         }
     }
+    if let Some(id) = port.0.desktop_focus() {
+        v.close();
+        v.select(id);
+    }
     for mut r in replies {
-        if files::receive(v, &mut r) || images::reply(v, &mut r) {
+        if agents::receive(v, &mut r) || files::receive(v, &mut r) || images::reply(v, &mut r) {
             continue;
         }
         if let Some(prompt) = v.drafts.remove(&r.id)
@@ -577,9 +592,28 @@ fn sync_panels(
                 view.rows.truncate(c.lines.len());
             }
             for (i, line) in c.lines.iter().enumerate() {
+                let edit = line.tool.as_ref().is_some_and(|t| t.edit());
+                let detail = line.tool.as_ref().map_or_else(String::new, |t| {
+                    let output = if t.output.is_empty() {
+                        &t.input
+                    } else {
+                        &t.output
+                    };
+                    let mut preview = output.chars().take(360).collect::<String>();
+                    if preview.len() < output.len() {
+                        preview.push('…')
+                    }
+                    format!("{} · {}\n{}", t.kind, t.status, preview)
+                });
                 if let Some(row) = view.rows.get(i) {
-                    if row.label != line.label || row.text != line.text {
+                    if row.label != line.label
+                        || row.text != line.text
+                        || row.detail != detail
+                        || row.edit != edit
+                    {
                         let row = &mut view.rows[i];
+                        row.detail = detail;
+                        row.edit = edit;
                         row.label.clone_from(&line.label);
                         row.text.clone_from(&line.text);
                     }
@@ -588,8 +622,8 @@ fn sync_panels(
                         id: (p.0 << 32) + i as u64,
                         label: line.label.clone(),
                         text: line.text.clone(),
-                        detail: String::new(),
-                        edit: false,
+                        detail,
+                        edit,
                         streamed: 0,
                     });
                 }
