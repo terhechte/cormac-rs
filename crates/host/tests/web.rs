@@ -75,6 +75,7 @@ async fn private_web_client_shares_a_live_session_and_can_be_revoked() {
 
         for (path, mime) in [
             ("/browser.js", "text/javascript"),
+            ("/pair.js", "text/javascript"),
             ("/browser.css", "text/css"),
         ] {
             let resource = get(address, address, path).await;

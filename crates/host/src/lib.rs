@@ -1,5 +1,6 @@
 //! Single owner of the running workspace. Both transports use the same dispatcher.
 mod agents;
+mod devices;
 mod media;
 mod remote;
 mod terminal;
@@ -38,8 +39,11 @@ pub struct Service {
     tx: mpsc::UnboundedSender<Signal>,
     states: watch::Receiver<Arc<Snapshot>>,
     frames: terminal::Streams,
+    slots: Arc<tokio::sync::Semaphore>,
 }
 pub struct Local {
+    profile: PathBuf,
+    devices: Option<devices::Server>,
     web: Option<WebServer>,
     web_assets: Option<PathBuf>,
     service: Service,
@@ -174,9 +178,16 @@ pub fn start(dir: PathBuf, root: PathBuf, scan: bool) -> Result<(Host, Local), S
     let (state_tx, states) = watch::channel(Arc::new(initial.clone()));
     let (tx, rx) = mpsc::unbounded_channel();
     let frames = terminal::Streams::new();
-    let service = Service { tx, states, frames };
+    let service = Service {
+        tx,
+        states,
+        frames,
+        slots: Arc::new(tokio::sync::Semaphore::new(4)),
+    };
     let shells = Shells::default();
     let local = Local {
+        profile: dir.clone(),
+        devices: None,
         web: None,
         web_assets: None,
         service: service.clone(),

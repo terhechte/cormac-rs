@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+iroh.workspace = true
+n0-error = "1"
+cormac-link.workspace = true
+url = "2"
 cormac-core.workspace = true
 cormac-history = { path = "../history" }
 hyperui.workspace = true
@@ -14,6 +18,7 @@ tokio = { version = "1", features = ["full"] }
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
 getrandom = "0.4"
+tempfile = "3"
 tower-http = { version = "0.6", features = ["fs"] }
 
 resvg = { version = "0.47", default-features = false, features = ["text", "system-fonts", "raster-images"] }
@@ -24,7 +29,6 @@ objc2-image-io = "0.3.2"
 
 [target.'cfg(unix)'.dependencies]
 command-fds = "0.3.3"
-tempfile = "3"
 
 [dev-dependencies]
 tokio-tungstenite = "0.29"

@@ -18,7 +18,7 @@ The script builds an ad-hoc signed development app. Pass `release` for an optimi
 
 ## Web access
 
-The Mac runs the workspace and its processes. You can connect to that same workspace in a desktop browser with WebGPU enabled. Web access is off by default.
+The Mac runs the workspace and its processes. Use a WebGPU browser to connect. Web and remote access are off by default. Choose a private loopback link for local use or [pair a device with iroh](#pair-a-device-with-iroh) for remote access.
 
 ### Build and connect
 
@@ -38,9 +38,41 @@ The build flag `--web` refreshes and bundles the browser client. Use `release --
 2. **Treat the link as a password.** Anyone who can reach the listener with this link can run commands as your Mac user, access files, search history and control agents. Keep it out of shared logs and screenshots. The page removes the key from the address bar and keeps it in memory for reconnects. After a reload, reopen the original link or paste it into the connection form.
 3. Choose **Workspace → Stop Web Access** or click **Web on · Stop** in the Mac footer to disconnect browsers and revoke the link. Starting again creates a fresh link. Hiding the Mac window or closing a browser tab keeps the server and workspace running. Quitting Cormac stops both.
 
-### Connect from another computer
+### Pair a device with iroh
 
-The server listens only on `127.0.0.1`. If you already have SSH access to the Mac, use **Copy Web Link**, then run a tunnel on the other computer. Replace both instances of `8765` with the port in your link and replace `user@your-mac` with your SSH destination.
+1. On the Mac, open **Workspace → Remote Devices** or search for **Remote Devices** with **⌘K**. Choose **Enable iroh**. The app contacts the n0 discovery and relay services and shows its connection status. Leave this Mac awake with Cormac running.
+2. On the other device, open the static client as described below. On the Mac, click **Pair device**. The invitation expires after three minutes and accepts one pairing request. Closing the pairing panel cancels an outstanding invitation.
+3. Choose **Scan QR code** in the web client and point the camera at the Mac. The scanner decodes frames locally. You can also use **Copy invitation** on the Mac and paste it into the client. When a trusted client URL is configured, your phone’s camera can open the link directly.
+4. Name the device and click **Pair**. Compare the six digits on both screens. Only choose **Approve device** on the Mac when they match and you initiated the connection. **Deny** cancels the invitation. **Approving grants full workspace access, including shell commands and files.**
+5. To return, open the same client site in the same browser profile. Choose **Connect** beside the saved Mac identifier. If you quit Cormac, enable iroh again after restarting. The trust list survives a restart.
+
+Use **Revoke** on the Mac to disconnect that device and remove its authorization, including while remote access is off. **Forget** in the browser deletes the local identity for that Mac. Use both when retiring a device. **Turn off remote** disconnects iroh without stopping a separate loopback web client. **Stop Web Access** stops both. Hiding the native window keeps the sessions running.
+
+#### Run the client without hosting a site
+
+The web build creates `Build/Site/` and `Build/Cormac-Web.zip`. Copy the ZIP to the viewing computer, extract it, and run a static server from the extracted directory. From a development checkout you can run the same command inside `Build/Site/`.
+
+```sh
+python3 -m http.server 8765 --bind 127.0.0.1
+```
+
+Open [the local client](http://127.0.0.1:8765/) on that computer. The static server serves only the UI. The browser connects to the Mac through iroh. Keep the port consistent because browser storage belongs to the origin. Do not serve the repository or profile directory.
+
+#### Configure a phone camera link later
+
+Deploy the **contents** of `Build/Cormac-Web.zip` at a dedicated HTTPS origin that you control. The files work at the site root or under a directory. Serve JavaScript as JavaScript and the two `.bin` files as ordinary binary files. The client decompresses the WebAssembly itself. No server API, reverse proxy, session data or secret key goes into this deployment. Update the static files together with the Mac application.
+
+In **Remote Devices → Set client URL…**, enter the HTTPS directory, for example `https://your-site.example/cormac/`, and save. Choose **Pair device** to generate a link. Select the URL with **⌘A**, delete it and save an empty value to return to in-app scanning. Keep the site free of third-party scripts. Code served by that origin can use paired credentials. Changing the URL does not revoke devices paired through a previous deployment.
+
+The browser stores a private iroh identity per paired Mac in IndexedDB. Clearing site data or switching browsers requires pairing again. The Mac stores its identity and trusted public keys in `devices.json` in the private profile directory. Keep this file private and out of shared folders. QR invitations are short-lived and kept in memory. An invitation in a link uses the URL fragment. Treat it as sensitive until it expires.
+
+#### Transport
+
+The Mac uses iroh with n0 discovery and relays. The browser uses encrypted iroh streams over relay WebSockets. The relay and discovery infrastructure see network metadata. A native iroh peer can also use direct UDP. The public website serves static files only. Local Axum access stays bound to loopback. Avoid publishing the loopback server or forwarding a private web link to a hosted site.
+
+### Connect through SSH instead
+
+The local Axum server listens only on `127.0.0.1`. If you already have SSH access to the Mac, use **Copy Web Link**, then run a tunnel on the other computer. Replace both instances of `8765` with the port in your link and replace `user@your-mac` with your SSH destination.
 
 ```sh
 ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8765:127.0.0.1:8765 user@your-mac
@@ -73,7 +105,7 @@ Addresses entered in the toolbar update the shared workspace. The Host toolbar t
 
 ### Development
 
-Run `./scripts/build-web.sh` and then `cargo run --locked -- --web` to print a private link on startup. Use `--web-port 8765` in place of `--web` for a fixed port. Run only one instance per profile. The CLI uses `Build/Web` and the app uses its bundled resources. Set `CORMAC_WEB_DIR` only to a trusted directory containing the matching `cormac.js`, `cormac_bg.wasm` and optional gzip copy.
+Run `./scripts/build-web.sh` and then `cargo run --locked -- --web` to print a private link on startup. Use `--web-port 8765` in place of `--web` for a fixed port. Run only one instance per profile. The CLI uses `Build/Web` and the app uses its bundled resources. Set `CORMAC_WEB_DIR` only to a trusted directory containing the matching `cormac.js`, `cormac_bg.wasm`, `link.js`, `link_bg.wasm` and optional gzip copies.
 
 ## Work in a project
 
@@ -142,6 +174,7 @@ The profile defaults to `~/Library/Application Support/Cormac Rust`. It can cont
 
 | File | Contents |
 | --- | --- |
+| `devices.json` | Private iroh host identity, trusted client URL and device public keys |
 | `workspace.json` | Versioned layout, settings, launch commands, selections, session IDs, paths and page URLs |
 | `history.json` | Last 256 KiB of plain terminal text per pane at clean quit |
 | `conversations.db` | Cormac’s own ACP transcripts saved after turns |
@@ -155,6 +188,7 @@ Set `CORMAC_PROFILE` to a separate directory for testing. Set `CORMAC_NO_INDEX=1
 - `cormac-host` owns the Tokio runtime, processes, persistence and history workers. The Mac client uses in-process channels. Folder listings and decoded previews are returned on demand to the requesting client and excluded from workspace snapshots and the replay cache. Only the host opens PTYs and starts agents.
 - `cormac-ui` runs the common hyperUI workspace with TerminalPlugin and ConversationPlugin. Each client owns its focus, overlays and scrolling. Files and image rendering are shared with the WASM build. The macOS browser plugin positions WebKit. The WebAssembly plugin sends the same pane rectangles and visibility changes to the DOM.
 - `cormac-history` contains the provider readers, conversation archive and index.
+- `cormac-link` implements the shared iroh stream framing, browser transport and QR decoder. The native host alone manages invitations, approval and revocation. A single authenticated connection carries the workspace and separate streams for Host browser panes.
 - `cormac-web` runs the same hyperUI workspace through WebGPU. A WebSocket carries versioned JSON commands, replies and snapshots alongside binary terminal input, resize and output packets.
 
 `Service::serve_web` starts the opt-in Axum listener. It serves only the bootstrap and build artifacts. The browser sends the random key from the link fragment as its first WebSocket message. The host checks it before sending workspace data. Dropping the server closes the listener and active connections. A separate `Service::router` adapter for trusted loopback integrations uses a bearer token, rejects browser origins and accepts an optional `X-Cormac-Client` for command deduplication. Both adapters share the session handler at `/v1/ws`.
@@ -166,7 +200,7 @@ The `panes` example uses a temporary profile and keyboard input to render a samp
 The integration suite uses Python 3 for a local ACP fixture, Git with a disposable bare remote, real PTYs and an ephemeral loopback socket. It does not need a provider account. Select packages explicitly when formatting so Cargo leaves the sibling checkout alone.
 
 ```sh
-cargo fmt -p Cormac -p cormac-core -p cormac-host -p cormac-ui -p cormac-history -p cormac-web -- --check
+cargo fmt -p Cormac -p cormac-core -p cormac-host -p cormac-ui -p cormac-history -p cormac-web -p cormac-link -- --check
 cargo test --locked --workspace
 # Optional end-to-end rendering and input test with a local Chromium installation
 cargo test --locked -p cormac-host --test web host_browser -- --ignored
@@ -174,5 +208,6 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --manifest-path ../hyperUI/Cargo.toml -p hui-acp
 cargo test --locked --manifest-path ../hyperUI/Cargo.toml -p hyperui --features agent,terminal --lib terminal
 rustup target add wasm32-unknown-unknown
+cargo clippy --locked --target wasm32-unknown-unknown --profile web --target-dir target/webcheck -p cormac-link -p cormac-web -- -D warnings
 ./scripts/build-web.sh
 ```

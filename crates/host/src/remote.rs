@@ -2,7 +2,7 @@
 //! The wire protocol contains user actions, page state and JPEG frames only.
 //! Engine-specific commands and process handles stay on the host.
 use super::*;
-use axum::extract::ws::{Message, WebSocket};
+use axum::extract::ws::Message;
 use serde::Deserialize;
 use tokio::{sync::Semaphore, time::timeout};
 
@@ -118,7 +118,7 @@ fn message(event: Output) -> Message {
 }
 
 pub(super) async fn serve(
-    mut socket: WebSocket,
+    mut socket: wire::Socket,
     mut states: watch::Receiver<Arc<Snapshot>>,
     pane: Id,
     slots: Arc<Semaphore>,

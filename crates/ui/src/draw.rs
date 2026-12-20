@@ -1,3 +1,5 @@
+#[cfg(target_os = "macos")]
+pub(super) mod devices;
 pub(super) mod minimap;
 use super::*;
 use Action::*;
@@ -545,6 +547,11 @@ fn overlay(c: &mut Canvas, v: &mut View, o: &Overlay) {
             if matches!(o, Map(..)) { 0.12 } else { 0.52 },
         )),
     ));
+    #[cfg(target_os = "macos")]
+    if matches!(o, RemoteDevices) {
+        devices::draw(c, v);
+        return;
+    }
     if let Map(scope, pending) = o {
         minimap::draw(c, v, *scope, *pending);
         return;
@@ -588,7 +595,15 @@ fn overlay(c: &mut Canvas, v: &mut View, o: &Overlay) {
             if matches!(o, Search) {
                 "Search messages    project:   agent:   since:YYYY-MM-DD".into()
             } else if matches!(o, MacPath(_)) {
-                "Absolute path on the Mac".into()
+                #[cfg(target_os = "macos")]
+                let client_url = matches!(o, MacPath(PathUse::ClientUrl));
+                #[cfg(not(target_os = "macos"))]
+                let client_url = false;
+                if client_url {
+                    "https://your-site.example/cormac/".into()
+                } else {
+                    "Absolute path on the Mac".into()
+                }
             } else {
                 "Type here…".into()
             }

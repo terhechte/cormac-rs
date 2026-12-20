@@ -830,11 +830,48 @@ impl TerminalFrame {
         Some(Self { pane, sequence, op })
     }
 }
+/// Local controls are deliberately absent from the serializable workspace protocol.
+#[derive(Clone, Default, PartialEq)]
+pub struct Devices {
+    pub enabled: bool,
+    pub online: bool,
+    pub status: String,
+    pub client_url: String,
+    pub invite: Option<String>,
+    pub seconds: u64,
+    pub pending: Option<Approval>,
+    pub trusted: Vec<TrustedDevice>,
+}
+#[derive(Clone, PartialEq)]
+pub struct Approval {
+    pub request: String,
+    pub name: String,
+    pub code: String,
+}
+#[derive(Clone, PartialEq)]
+pub struct TrustedDevice {
+    pub id: String,
+    pub name: String,
+    pub connected: bool,
+}
+#[derive(Clone, Debug)]
+pub enum DeviceAction {
+    Enable,
+    Disable,
+    Invite,
+    Cancel,
+    Decide(String, bool),
+    Revoke(String),
+    SetUrl(String),
+}
+
 /// Only native client implementations can control the listener. These are never wire commands.
 pub trait WebAccess: Send + Sync {
     fn running(&self) -> bool;
     fn link(&mut self) -> Result<String, String>;
     fn stop(&mut self);
+    fn devices(&self) -> Devices;
+    fn device_action(&mut self, action: DeviceAction) -> Result<(), String>;
 }
 /// Native and remote clients implement this interface without platform dependencies in core.
 pub trait Client: Send + Sync + 'static {

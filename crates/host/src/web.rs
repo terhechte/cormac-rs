@@ -53,13 +53,38 @@ impl Local {
 }
 impl WebAccess for Local {
     fn running(&self) -> bool {
-        self.web.is_some()
+        self.web.is_some() || self.devices.is_some()
     }
     fn link(&mut self) -> Result<String, String> {
         self.start_web(0)
     }
     fn stop(&mut self) {
         self.web = None;
+        self.devices = None;
+    }
+    fn devices(&self) -> Devices {
+        self.devices
+            .as_ref()
+            .map(|s| s.view())
+            .unwrap_or_else(|| devices::offline_view(&self.profile))
+    }
+    fn device_action(&mut self, action: DeviceAction) -> Result<(), String> {
+        match action {
+            DeviceAction::Enable => {
+                if self.devices.is_none() {
+                    self.devices = Some(
+                        devices::Server::start(self.service.clone(), &self.profile)
+                            .map_err(|e| e.to_string())?,
+                    );
+                }
+            }
+            DeviceAction::Disable => self.devices = None,
+            action => match &self.devices {
+                Some(server) => server.act(action)?,
+                None => devices::offline_action(&self.profile, action)?,
+            },
+        }
+        Ok(())
     }
 }
 
@@ -68,7 +93,6 @@ struct Browser {
     service: Service,
     authority: String,
     key: String,
-    slots: Arc<tokio::sync::Semaphore>,
 }
 impl Service {
     pub fn serve_web(&self, dir: &Path, port: u16) -> std::io::Result<WebServer> {
@@ -95,7 +119,6 @@ impl Service {
             service: self.clone(),
             authority,
             key,
-            slots: Arc::new(tokio::sync::Semaphore::new(4)),
         };
         // Only publish these assets. The workspace and the app's profile are never a static root.
         let router = Router::new()
@@ -129,6 +152,20 @@ impl Service {
                         include_str!("../../web/static/browser.css"),
                     )
                 }),
+            )
+            .route(
+                "/pair.js",
+                get(|| async {
+                    (
+                        [("content-type", "text/javascript")],
+                        include_str!("../../web/static/pair.js"),
+                    )
+                }),
+            )
+            .route_service("/link.js", ServeFile::new(dir.join("link.js")))
+            .route_service(
+                "/link_bg.wasm",
+                ServeFile::new(dir.join("link_bg.wasm")).precompressed_gzip(),
             )
             .route("/v1/browser/{pane}", get(browser_upgrade))
             .route_service("/cormac.js", ServeFile::new(js))
@@ -176,7 +213,7 @@ async fn secure(State(state): State<Browser>, req: Request, next: Next) -> Respo
     }
     let mut res = next.run(req).await;
     let policy = format!(
-        "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://{}; img-src 'self' data: blob:; frame-src http: https:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+        "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://{} https://dns.iroh.link https://*.relay.n0.iroh.link wss://*.relay.n0.iroh.link wss://*.relay.n0.iroh.link. https://*.relay.n0.iroh.link.; img-src 'self' data: blob:; frame-src http: https:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
         state.authority
     );
     res.headers_mut()
@@ -234,14 +271,20 @@ fn authenticated(
                 return;
             }
             if let Some(pane) = pane {
-                remote::serve(socket, state.service.states, pane, state.slots).await;
+                remote::serve(
+                    socket.into(),
+                    state.service.states,
+                    pane,
+                    state.service.slots,
+                )
+                .await;
                 return;
             }
             static NEXT_CONNECTION: std::sync::atomic::AtomicU64 =
                 std::sync::atomic::AtomicU64::new(1);
             let id = NEXT_CONNECTION.fetch_add(1, Ordering::Relaxed);
             wire::peer(
-                socket,
+                socket.into(),
                 state.service,
                 format!("web/{id}/{}", state.authority),
             )

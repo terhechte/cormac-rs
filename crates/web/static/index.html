@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
 <meta name="color-scheme" content="dark">
 <link rel="icon" href="data:,">
 <title>Cormac</title>
@@ -23,9 +24,20 @@ input{background:#1f2025;border:1px solid #44454a;min-width:0;flex:1}
 button{background:#2469de;border:none;cursor:pointer;font-weight:600}
 input:focus-visible,button:focus-visible{outline:2px solid #79a7f9;outline-offset:2px}
 progress{accent-color:#478dff;width:158px;height:5px}
+#cover{overflow:auto;padding:20px}
+#cover article{background:#1d1e23;border:1px solid #ffffff14;border-radius:20px;padding:32px 26px;width:min(410px,94vw);box-shadow:0 12px 55px #0003}
+#cover button.secondary{background:#303137}
+#cover button:hover{filter:brightness(1.16)}
+#cover input{width:100%}
+#cover video{width:100%;aspect-ratio:1;object-fit:cover;border-radius:14px}
+#approval{font-size:35px;font-weight:650;font-variant-numeric:tabular-nums;letter-spacing:6px;margin-bottom:22px}
+#saved div{display:flex;gap:8px;margin:10px 0}
+#saved button:first-child{flex:1;overflow:hidden;text-overflow:ellipsis}
+#scan,#cancel{width:100%;margin-top:12px}
+#cover progress{display:block;margin:auto}
 </style>
-<link rel="stylesheet" href="/browser.css">
-<script type="module" src="/boot.js"></script>
+<link rel="stylesheet" href="./browser.css">
+<script type="module" src="./boot.js"></script>
 </head>
 <body>
 <div id="workspace" inert><canvas id="cormac" tabindex="0" aria-label="Cormac workspace"></canvas></div>
@@ -40,10 +52,15 @@ progress{accent-color:#478dff;width:158px;height:5px}
 <h1>Cormac</h1>
 <p id="status" role="status">Preparing your workspace…</p>
 <progress aria-label="Connecting"></progress>
+<div id="approval" hidden></div>
+<video hidden muted playsinline></video>
+<div id="saved" hidden></div>
 <form hidden>
 <input type="password" aria-label="Private link" placeholder="Private link from your Mac" autocomplete="off" spellcheck="false" required>
 <button>Connect</button>
 </form>
+<button id="scan" class="secondary" hidden>Scan QR code</button>
+<button id="cancel" class="secondary" hidden>Cancel</button>
 </article>
 </main>
 </body></html>

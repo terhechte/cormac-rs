@@ -4,6 +4,8 @@ resolver = "3"
 default-members = ["."]
 
 [workspace.dependencies]
+iroh = { version = "1.7", default-features = false, features = ["tls-ring"] }
+cormac-link = { path = "crates/link" }
 hyperui = { path = "../hyperUI", features = ["agent", "terminal"] }
 bevy = { version = "=0.20.1", default-features = false }
 cormac-core = { path = "crates/core" }

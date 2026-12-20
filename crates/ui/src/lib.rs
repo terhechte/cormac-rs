@@ -44,6 +44,10 @@ struct View {
     state: Snapshot,
     #[cfg(target_os = "macos")]
     web_enabled: bool,
+    #[cfg(target_os = "macos")]
+    devices: cormac_core::Devices,
+    #[cfg(target_os = "macos")]
+    qr: Option<Handle<Image>>,
     project: Id,
     pane: Id,
     quick: bool,
@@ -90,6 +94,8 @@ enum Overlay {
     Help,
     Picker(bool),
     Settings,
+    #[cfg(target_os = "macos")]
+    RemoteDevices,
     Profile,
     Project,
     RenameProject,
@@ -107,6 +113,8 @@ enum PathUse {
     Project,
     Image(bool),
     Attachment(Id),
+    #[cfg(target_os = "macos")]
+    ClientUrl,
 }
 #[derive(Clone, Debug)]
 enum Action {
@@ -114,6 +122,12 @@ enum Action {
     NewAgent,
     #[cfg(target_os = "macos")]
     Web(macos::WebAction),
+    #[cfg(target_os = "macos")]
+    Device(cormac_core::DeviceAction),
+    #[cfg(target_os = "macos")]
+    CopyInvite,
+    #[cfg(target_os = "macos")]
+    DevicePage(i32),
     OpenPane(bool, PaneContent),
     #[cfg(not(target_arch = "wasm32"))]
     PickImage,
@@ -230,6 +244,10 @@ impl View {
         self.close();
         self.focus = false;
         self.toast.clear();
+        #[cfg(target_os = "macos")]
+        if matches!(m, Overlay::MacPath(PathUse::ClientUrl)) {
+            self.input = self.devices.client_url.clone();
+        }
         if matches!(m, Overlay::RenameProject) {
             self.input = self.current().map_or_else(String::new, |p| p.name.clone())
         }
@@ -310,7 +328,15 @@ pub fn workspace_app(client: impl Client<Shell = NetworkShell>) -> App {
         .add_systems(Update, (prompts, copy_message, close_window))
         .add_systems(Last, shutdown);
     #[cfg(target_os = "macos")]
-    app.add_systems(PreUpdate, macos::menu.before(receive));
+    app.add_systems(
+        PreUpdate,
+        (
+            macos::menu.before(receive),
+            draw::devices::sync
+                .after(input::pointer)
+                .before(draw::layout),
+        ),
+    );
     #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
     app.add_plugins(browser::BrowserPlugin);
     files::install(&mut app);

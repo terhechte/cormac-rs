@@ -134,7 +134,7 @@ pub(super) fn reply(v: &mut View, r: &mut Reply) -> bool {
     true
 }
 
-fn texture(width: u32, height: u32, rgba: Vec<u8>) -> Image {
+pub(super) fn texture(width: u32, height: u32, rgba: Vec<u8>) -> Image {
     Image::new(
         Extent3d {
             width,

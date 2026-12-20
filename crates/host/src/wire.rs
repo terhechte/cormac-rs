@@ -9,7 +9,46 @@ use axum::{
     response::Response,
     routing::get,
 };
+use cormac_link::{BINARY, Reader, TEXT};
 use serde::Serialize;
+
+pub(super) enum Socket {
+    Local(Box<WebSocket>),
+    Peer(iroh::endpoint::SendStream, Reader),
+}
+impl From<WebSocket> for Socket {
+    fn from(ws: WebSocket) -> Self {
+        Self::Local(Box::new(ws))
+    }
+}
+impl Socket {
+    pub async fn send(&mut self, msg: Message) -> Result<(), ()> {
+        match self {
+            Self::Local(ws) => ws.send(msg).await.map_err(|_| ()),
+            Self::Peer(tx, _) => match msg {
+                Message::Text(s) => cormac_link::send(tx, TEXT, s.as_bytes())
+                    .await
+                    .map_err(|_| ()),
+                Message::Binary(b) => cormac_link::send(tx, BINARY, &b).await.map_err(|_| ()),
+                _ => Err(()),
+            },
+        }
+    }
+    pub async fn recv(&mut self) -> Option<Result<Message, ()>> {
+        match self {
+            Self::Local(ws) => ws.recv().await.map(|r| r.map_err(|_| ())),
+            Self::Peer(_, rx) => match rx.read().await.ok()? {
+                (TEXT, b) => Some(
+                    String::from_utf8(b)
+                        .map(|s| Message::Text(s.into()))
+                        .map_err(|_| ()),
+                ),
+                (BINARY, b) => Some(Ok(Message::Binary(b.into()))),
+                _ => None,
+            },
+        }
+    }
+}
 
 #[derive(Clone)]
 struct Endpoint {
@@ -50,27 +89,28 @@ async fn upgrade(
     let client = format!("ws/{id}");
     Ok(ws
         .max_message_size(1024 * 1024)
-        .on_upgrade(move |socket| peer(socket, endpoint.service, client)))
+        .on_upgrade(move |socket| peer(socket.into(), endpoint.service, client)))
 }
 #[derive(Serialize)]
 enum Packet<'a> {
     Snapshot(u32, &'a Snapshot),
     Reply(&'a Reply),
 }
-async fn send(socket: &mut WebSocket, p: Packet<'_>) -> bool {
+async fn send(socket: &mut Socket, p: Packet<'_>) -> bool {
     let Ok(data) = serde_json::to_string(&p) else {
         return false;
     };
+    // Allow a large initial snapshot or preview to cross a slower relay.
+    let budget = match socket {
+        Socket::Peer(..) => Duration::from_secs(60),
+        Socket::Local(..) => Duration::from_secs(3),
+    };
     matches!(
-        tokio::time::timeout(
-            Duration::from_secs(3),
-            socket.send(Message::Text(data.into()))
-        )
-        .await,
+        tokio::time::timeout(budget, socket.send(Message::Text(data.into()))).await,
         Ok(Ok(()))
     )
 }
-pub(super) async fn peer(mut socket: WebSocket, mut service: Service, client: String) {
+pub(super) async fn peer(mut socket: Socket, mut service: Service, client: String) {
     let (replay, mut frames) = service.frames.subscribe();
     let mut input = HashMap::<Id, u64>::new();
     let state = service.states.borrow_and_update().clone();
@@ -135,7 +175,7 @@ pub(super) async fn peer(mut socket: WebSocket, mut service: Service, client: St
     }
 }
 
-async fn binary(socket: &mut WebSocket, frame: &TerminalFrame) -> bool {
+async fn binary(socket: &mut Socket, frame: &TerminalFrame) -> bool {
     matches!(
         tokio::time::timeout(
             Duration::from_secs(3),

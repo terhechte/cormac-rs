@@ -64,6 +64,8 @@ pub fn commands(v: &View) -> Menu {
         ("Settings", "⌘,", Show(Settings)),
         ("Shortcuts", "⌘?", Show(Help)),
         #[cfg(target_os = "macos")]
+        ("Remote Devices", "", Show(RemoteDevices)),
+        #[cfg(target_os = "macos")]
         ("Open Web Client", "", Web(macos::WebAction::Open)),
         #[cfg(target_os = "macos")]
         ("Copy Web Link", "", Web(macos::WebAction::Copy)),
@@ -148,6 +150,8 @@ pub fn rows(v: &View) -> Menu {
             }
         }
         Some(Settings) => {
+            #[cfg(target_os = "macos")]
+            add("Remote Devices", "iroh", Show(RemoteDevices));
             let mut s = settings.clone();
             s.light = !s.light;
             add(
@@ -260,6 +264,8 @@ pub fn rows(v: &View) -> Menu {
                 add("Next page", "", Page(1))
             }
         }
+        #[cfg(target_os = "macos")]
+        Some(MacPath(PathUse::ClientUrl)) => add("Save trusted client URL", "Return", Commit),
         Some(MacPath(purpose)) => add(
             if matches!(purpose, PathUse::Attachment(_)) {
                 "Attach"
@@ -280,6 +286,10 @@ pub fn heading(v: &View, o: &Overlay) -> String {
         Help => "Keyboard shortcuts",
         Picker(_) => "New card",
         Settings => "Settings",
+        #[cfg(target_os = "macos")]
+        RemoteDevices => "Remote Devices",
+        #[cfg(target_os = "macos")]
+        MacPath(PathUse::ClientUrl) => "Trusted HTTPS client directory",
         Profile => "ACP executable and arguments",
         Overlay::Project => "Project",
         RenameProject => "Project name",
@@ -341,6 +351,28 @@ impl View {
         self.dirty = true;
         match action {
             Ignore | Resize(..) | Divide(..) | SelectText(..) => return,
+            #[cfg(target_os = "macos")]
+            Device(action) => {
+                self.toast.clear();
+                if let Some(access) = port.0.web_access()
+                    && let Err(e) = access.device_action(action)
+                {
+                    self.error(e);
+                }
+                return;
+            }
+            #[cfg(target_os = "macos")]
+            DevicePage(n) => {
+                self.skip = self.skip.saturating_add_signed(n as isize);
+                return;
+            }
+            #[cfg(target_os = "macos")]
+            CopyInvite => {
+                if let Some(invite) = port.0.web_access().and_then(|a| a.devices().invite) {
+                    input::copy(invite);
+                }
+                return;
+            }
             #[cfg(target_os = "macos")]
             Web(action) => {
                 if let Err(error) = macos::web_access(port, action) {
@@ -443,12 +475,26 @@ impl View {
             }
             Commit => {
                 if let Some(MacPath(purpose)) = self.overlay {
+                    #[cfg(target_os = "macos")]
+                    if matches!(purpose, PathUse::ClientUrl) {
+                        if let Some(access) = port.0.web_access() {
+                            match access.device_action(cormac_core::DeviceAction::SetUrl(
+                                self.input.clone(),
+                            )) {
+                                Ok(()) => self.open(RemoteDevices),
+                                Err(e) => self.error(e),
+                            }
+                        }
+                        return;
+                    }
                     let path = self.input.clone();
                     if !path.starts_with('/') || path.contains('\0') {
                         self.error("Enter the full path on your Mac, starting with /".into());
                         return;
                     }
                     match purpose {
+                        #[cfg(target_os = "macos")]
+                        PathUse::ClientUrl => unreachable!(),
                         PathUse::Project => self.edit(port, Edit::Project(path)),
                         PathUse::Attachment(id) => self.attach(id, path),
                         PathUse::Image(end) => {

@@ -1,6 +1,6 @@
 // The canvas owns workspace layout. Retain each DOM surface across scrolling,
 // minimap transitions and project changes so forms and history stay intact.
-export function browsers(workspace, credential) {
+export function browsers(workspace, openBrowser) {
     const pages = new Map(), events = [];
     function layout(data) {
         const keep = new Set();
@@ -8,7 +8,7 @@ export function browsers(workspace, credential) {
             keep.add(pane.id);
             if (!pages.has(pane.id) && pane.bounds) {
                 const emit = (kind, value = "") => events.push(JSON.stringify({id:pane.id, kind, value}));
-                pages.set(pane.id, new Page(workspace, pane.id, credential, emit));
+                pages.set(pane.id, new Page(workspace, pane.id, openBrowser, emit));
             }
             pages.get(pane.id)?.place(pane);
         }
@@ -57,9 +57,9 @@ function checked(value) {
 }
 
 class Page {
-    constructor(workspace, id, credential, emit) {
+    constructor(workspace, id, openBrowser, emit) {
         this.id = id;
-        this.credential = credential;
+        this.openBrowser = openBrowser;
         this.emit = emit;
         this.mode = "embed";
         this.history = [];
@@ -275,12 +275,11 @@ class Page {
 
     resume() {
         if (!this.visible || this.mode !== "host" || this.socket || !checked(this.url)) return;
-        if (!this.credential()) return;
-        const ws = this.socket = new WebSocket("ws://" + location.host + "/v1/browser/" + this.id);
+        const ws = this.socket = this.openBrowser(this.id);
+        if (!ws) return;
         this.failed = false;
         ws.onopen = () => {
             if (ws !== this.socket) return;
-            ws.send(this.credential());
             this.measure();
             this.send({type:"visible", visible:this.visible});
             this.send({type:"navigate", url:this.url});

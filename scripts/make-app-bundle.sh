@@ -20,9 +20,11 @@ cargo build --locked --profile "$profile" -p Cormac
 out="Build/Cormac.app/Contents"
 mkdir -p "$out/MacOS" "$out/Resources"
 cp crates/history/NOTICE.md "$out/Resources/"
-if [ -f Build/Web/cormac_bg.wasm.gz ]; then
+if [ -f Build/Web/cormac_bg.wasm.gz ] && [ -f Build/Web/link_bg.wasm.gz ]; then
     mkdir -p "$out/Resources/Web"
-    cp Build/Web/cormac.js Build/Web/cormac_bg.wasm Build/Web/cormac_bg.wasm.gz "$out/Resources/Web/"
+    for module in cormac link; do
+        cp "Build/Web/$module.js" "Build/Web/${module}_bg.wasm" "Build/Web/${module}_bg.wasm.gz" "$out/Resources/Web/"
+    done
 fi
 cp "${CARGO_TARGET_DIR:-target}/$folder/Cormac" "$out/MacOS/Cormac.next"
 mv "$out/MacOS/Cormac.next" "$out/MacOS/Cormac"
