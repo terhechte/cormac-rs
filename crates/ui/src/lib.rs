@@ -12,6 +12,8 @@ mod input;
 #[cfg(target_os = "macos")]
 mod macos;
 mod menus;
+mod preferences;
+mod vim;
 
 use bevy::{
     input::{
@@ -43,6 +45,8 @@ use std::{collections::HashMap, time::Duration};
 struct View {
     state: Snapshot,
     received_state: bool,
+    preferences: preferences::State,
+    vim: vim::State,
     #[cfg(target_os = "macos")]
     web_enabled: bool,
     #[cfg(target_os = "macos")]
@@ -64,6 +68,8 @@ struct View {
     choice: usize,
     skip: usize,
     results: Vec<Hit>,
+    found: Option<cormac_core::DirectoryListing>,
+    reveal_request: Option<(Id, String)>,
     filter: Filter,
     last_search: Id,
     search_delay: Option<f32>,
@@ -72,6 +78,7 @@ struct View {
     boxes: Vec<(Rect, Action)>,
     positions: HashMap<Id, Rect>,
     drag: Option<Action>,
+    quick_preview: Option<u16>,
     wheel: f32,
     attachments: HashMap<Id, Vec<String>>,
     drafts: HashMap<Id, PromptRequest>,
@@ -92,6 +99,8 @@ enum MapScope {
 enum Overlay {
     Map(MapScope, Option<Id>),
     Palette,
+    Recent,
+    FileSearch,
     Help,
     Picker(bool),
     Settings,
@@ -120,6 +129,13 @@ enum PathUse {
 #[derive(Clone, Debug)]
 enum Action {
     Show(Overlay),
+    Preference(preferences::Control),
+    OpenRecent(String),
+    FoundFile(usize),
+    ProjectTab(Id),
+    DragTab(Id, Vec2, Option<Id>),
+    QuickHeight,
+    ToggleVim,
     NewAgent,
     #[cfg(target_os = "macos")]
     Web(macos::WebAction),
@@ -179,6 +195,9 @@ impl View {
     }
     fn select(&mut self, id: Id) {
         if let Some(p) = self.state.workspace.parent(id) {
+            if id != self.active() {
+                self.vim = default();
+            }
             self.quick = p.quick == Some(id);
             if !self.quick {
                 if self.project != p.id {
@@ -194,6 +213,7 @@ impl View {
     }
     fn switch(&mut self, p: Id) {
         if let Some(project) = self.state.workspace.project(p) {
+            self.vim = default();
             self.project = p;
             self.pane = project.selected;
             self.max = false;
@@ -230,10 +250,14 @@ impl View {
     }
     fn close(&mut self) {
         self.search_delay = None;
+        self.found = None;
         #[cfg(target_arch = "wasm32")]
         {
             self.paste = None;
         }
+        self.preferences.recording = None;
+        self.preferences.color = None;
+        self.preferences.confirm_reset = false;
         self.overlay = None;
         self.input.clear();
         self.dirty = true;
@@ -244,6 +268,9 @@ impl View {
     fn open(&mut self, m: Overlay) {
         self.close();
         self.focus = false;
+        if matches!(m, Overlay::FileSearch) {
+            self.last_search = 0;
+        }
         self.toast.clear();
         #[cfg(target_os = "macos")]
         if matches!(m, Overlay::MacPath(PathUse::ClientUrl)) {
@@ -314,6 +341,7 @@ pub fn workspace_app(client: impl Client<Shell = NetworkShell>) -> App {
             (
                 receive,
                 input::keys,
+                vim::scroll,
                 input::pointer,
                 documents::drops,
                 update_titles,
@@ -374,7 +402,7 @@ fn receive(
     mut port: ResMut<Port>,
     panels: Query<&Panel>,
     w: Single<&Window>,
-    mut theme: ResMut<Theme>,
+    (mut theme, mut palette): (ResMut<Theme>, ResMut<design::ThemeOverrides>),
     time: Res<Time>,
 ) {
     let v = &mut *view;
@@ -420,7 +448,13 @@ fn receive(
         {
             v.dirty = true
         }
+        if v.state.workspace.settings != s.workspace.settings {
+            palette.set_if_neq(preferences::palette(&s.workspace.settings));
+        }
         v.state = s;
+        if !vim::eligible(v) {
+            v.vim = default();
+        }
         if theme.dark == v.state.workspace.settings.light {
             theme.dark = !theme.dark
         }
@@ -454,7 +488,20 @@ fn receive(
         if let Some(id) = r.focus {
             v.select(id)
         }
+        if v.reveal_request
+            .as_ref()
+            .is_some_and(|(request, _)| *request == r.id)
+            && let Some((_, path)) = v.reveal_request.take()
+            && let Some(id) = r.focus
+        {
+            v.files.reveal(id, path);
+        }
         if r.id == v.last_search {
+            if matches!(v.overlay, Some(Overlay::FileSearch)) {
+                v.found = r.listing;
+                v.last_search = 0;
+                v.dirty = true;
+            }
             if let Some(hits) = r.hits {
                 v.results = hits;
                 v.choice = 0;
@@ -481,17 +528,26 @@ fn sync_panels(
     v: Res<View>,
     w: Single<&Window>,
     mut panels: Query<PanelComponents<'_>>,
-    mut configs: Query<&mut TerminalRenderConfig>,
+    mut configs: Query<(&mut TerminalRenderConfig, &mut BackgroundColor), With<Terminal>>,
+    mut appearance: Local<Option<(cormac_core::Settings, TerminalRenderConfig)>>,
 ) {
     let settings = &v.state.workspace.settings;
     let desired = TerminalSizing::FromFont {
         font_size: settings.font as f32,
         line_height: 1.15,
     };
-    for mut config in &mut configs {
-        if config.sizing != desired || config.raster.scale != w.scale_factor() {
-            config.sizing = desired;
-            config.raster.scale = w.scale_factor()
+    if appearance.as_ref().is_none_or(|(s, _)| s != settings) {
+        *appearance = Some((settings.clone(), preferences::terminal(settings)));
+    }
+    let (_, style) = appearance.as_mut().unwrap();
+    style.sizing = desired;
+    style.raster.scale = w.scale_factor();
+    for (mut config, mut bg) in &mut configs {
+        if *config != *style {
+            *config = style.clone();
+        }
+        if bg.0 != style.theme.background {
+            bg.0 = style.theme.background;
         }
     }
     let mut existing = HashMap::new();
@@ -558,7 +614,12 @@ fn sync_panels(
             {
                 // Only the PTY owner's headless Rio parser sends device replies.
                 let term = term.as_mirror();
-                commands.spawn((base, term, BackgroundColor(Color::srgb_u8(18, 18, 18))));
+                commands.spawn((
+                    base,
+                    term,
+                    style.clone(),
+                    BackgroundColor(style.theme.background),
+                ));
             }
         }
     }
@@ -593,7 +654,7 @@ fn focus(
     if !window.focused {
         view.focus = true;
     }
-    if view.overlay.is_some() || !window.focused || view.restore {
+    if view.overlay.is_some() || !window.focused || view.restore || vim::active(&view) {
         term.0 = None;
         focus.clear();
         view.restore = false;

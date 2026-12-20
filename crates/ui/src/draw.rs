@@ -1,6 +1,7 @@
 #[cfg(target_os = "macos")]
 pub(super) mod devices;
 pub(super) mod minimap;
+pub(super) mod settings;
 use super::*;
 use Action::*;
 use Overlay::*;
@@ -166,14 +167,20 @@ pub fn layout(mut commands: Commands, old: Query<Entity, With<Chrome>>, mut view
             .entity(e)
             .remove::<Pickable>()
             .insert(HoverBg(Tok::FieldHover));
-        c.hits.push((
-            area,
-            if active {
-                Show(Overlay::Project)
+        c.hits.push((area, ProjectTab(p.id)));
+        if let Some(DragTab(source, _, Some(dest))) = v.drag
+            && dest == p.id
+            && source != dest
+        {
+            let from = tabs.iter().position(|t| t.id == source);
+            let to = tabs.iter().position(|t| t.id == dest);
+            let line = if from < to {
+                area.max.x + 1.
             } else {
-                Action::Project(p.id)
-            },
-        ));
+                area.min.x - 3.
+            };
+            c.surface(rect(line, 9., 3., 32.), Tok::Accent, 1.5);
+        }
         c.z = 1;
         minimap::swatch(&mut c, rect(x + 9., 21., 8., 8.), p.color);
         c.label(
@@ -213,7 +220,12 @@ pub fn layout(mut commands: Commands, old: Query<Entity, With<Chrome>>, mut view
             Show(Center),
             attention > 0,
         ),
-        ("⌘ K".into(), 44., Show(Palette), false),
+        (
+            preferences::binding(v, "Command palette", "⌘K").into(),
+            56.,
+            Show(Palette),
+            false,
+        ),
     ] {
         if right - width < x + 31. {
             break;
@@ -243,8 +255,21 @@ pub fn layout(mut commands: Commands, old: Query<Entity, With<Chrome>>, mut view
         if v.quick
             && let Some(id) = p.quick
         {
-            let height = (h * 0.32).max(115.);
+            let height = (h * v
+                .quick_preview
+                .unwrap_or(v.state.workspace.settings.preferences.quick_height)
+                as f32
+                / 100.)
+                .max(90.)
+                .min((h - 205.).max(90.));
             bottom -= height + 8.;
+            c.hits
+                .push((rect(12., bottom - 6., w - 24., 10.), QuickHeight));
+            c.surface(
+                rect(w / 2. - 23., bottom - 4., 46., 3.),
+                Tok::BorderStrong,
+                1.5,
+            );
             c.surface(rect(12., bottom, w - 24., height), Tok::Accent, 9.);
             c.label(
                 rect(24., bottom, 200., 26.),
@@ -289,6 +314,17 @@ pub fn layout(mut commands: Commands, old: Query<Entity, With<Chrome>>, mut view
             }
             let id = if active { v.pane } else { card.tree.first() };
             let r = rect(x, 62., width, bottom - 72.);
+            let radius = v
+                .state
+                .workspace
+                .settings
+                .preferences
+                .theme
+                .as_ref()
+                .and_then(|t| t.numbers.get("cornerRadius.card"))
+                .copied()
+                .unwrap_or(12.)
+                .clamp(0., 24.);
             c.z = -2;
             c.surface(
                 r,
@@ -297,10 +333,10 @@ pub fn layout(mut commands: Commands, old: Query<Entity, With<Chrome>>, mut view
                 } else {
                     Tok::BorderStrong
                 },
-                12.,
+                radius,
             );
             c.z = -1;
-            c.surface(inset(r, 1.5), Tok::Panel, 11.);
+            c.surface(inset(r, 1.5), Tok::Panel, (radius - 1.).max(0.));
             c.z = 0;
             c.hits.push((rect(x, 62., width, 38.), Select(id)));
             c.label(
@@ -361,7 +397,12 @@ pub fn layout(mut commands: Commands, old: Query<Entity, With<Chrome>>, mut view
             }
         }
         c.label(
-            rect(15., h - 32., w - status_width - 20., 28.),
+            rect(
+                15.,
+                h - 32.,
+                w - status_width - if vim::eligible(v) { 130. } else { 20. },
+                28.,
+            ),
             &p.root,
             Tok::Text2,
             12.,
@@ -406,6 +447,14 @@ pub fn layout(mut commands: Commands, old: Query<Entity, With<Chrome>>, mut view
         v.quick,
     );
     c.button(rect(w - 54., h - 29., 41., 23.), "⚙", Show(Settings), false);
+    if let Some(mode) = vim::indicator(v) {
+        c.button(
+            rect(w - status_width - 110., h - 29., 100., 23.),
+            &mode,
+            ToggleVim,
+            vim::active(v),
+        );
+    }
     if let Some(o) = v.overlay.clone() {
         overlay(&mut c, v, &o)
     }
@@ -556,9 +605,16 @@ fn overlay(c: &mut Canvas, v: &mut View, o: &Overlay) {
         minimap::draw(c, v, *scope, *pending);
         return;
     }
-    let field = matches!(o, Palette | Search | Profile | RenameProject | MacPath(_));
+    if matches!(o, Settings) {
+        settings::draw(c, v);
+        return;
+    }
+    let field = matches!(
+        o,
+        Palette | Recent | FileSearch | Search | Profile | RenameProject | MacPath(_)
+    );
     let detail = matches!(o, Detail(_));
-    let width = (w - 48.).min(if detail || matches!(o, Search) {
+    let width = (w - 48.).min(if detail || matches!(o, Search | FileSearch) {
         780.
     } else {
         550.
@@ -594,6 +650,10 @@ fn overlay(c: &mut Canvas, v: &mut View, o: &Overlay) {
         let text = if v.input.is_empty() {
             if matches!(o, Search) {
                 "Search messages    project:   agent:   since:YYYY-MM-DD".into()
+            } else if matches!(o, FileSearch) {
+                "File or folder name…".into()
+            } else if matches!(o, Recent) {
+                "Filter recent folders…".into()
             } else if matches!(o, MacPath(_)) {
                 #[cfg(target_os = "macos")]
                 let client_url = matches!(o, MacPath(PathUse::ClientUrl));
@@ -608,7 +668,7 @@ fn overlay(c: &mut Canvas, v: &mut View, o: &Overlay) {
                 "Type here…".into()
             }
         } else {
-            format!("{}│", v.input)
+            format!("{}|", v.input)
         };
         c.label(
             rect(x + 26., y + 53., width - 55., 39.),

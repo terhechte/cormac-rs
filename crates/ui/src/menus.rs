@@ -3,10 +3,13 @@ use Action::*;
 use Overlay::*;
 
 pub type Menu = Vec<(String, String, Action)>;
-pub fn commands(v: &View) -> Menu {
+pub(super) fn catalog(v: &View) -> Vec<(&'static str, &'static str, Action)> {
     let id = v.pane;
-    let mut list = vec![
+    vec![
         ("New project", "⌥⌘N", NewProject),
+        ("Open recent folder", "⌘R", Show(Recent)),
+        ("Command palette", "⌘K", Show(Palette)),
+        ("New terminal", "", NewCard(false, None)),
         ("Project settings", "", Show(Overlay::Project)),
         ("New card", "⌘N", Show(Picker(false))),
         ("Append card", "⇧⌘N", Show(Picker(true))),
@@ -18,11 +21,11 @@ pub fn commands(v: &View) -> Menu {
         ),
         (
             "Image preview",
-            "",
+            "⇧⌘I",
             OpenPane(false, PaneContent::Image(String::new())),
         ),
         #[cfg(not(target_arch = "wasm32"))]
-        ("Open image…", "⌘O", PickImage),
+        ("Open image or PDF…", "⌘O", PickImage),
         #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
         (
             "Web browser",
@@ -51,6 +54,7 @@ pub fn commands(v: &View) -> Menu {
         ("Minimap", "⌘.", Show(Map(MapScope::Current, None))),
         ("All projects", "⇧⌘.", Show(Map(MapScope::All(None), None))),
         ("Quick Terminal", "⌘`", Quick),
+        ("Find project files", "⌘P", Show(FileSearch)),
         ("Search sessions", "⌘F", Show(Search)),
         ("Agent Control Center", "⇧⌘A", Show(Center)),
         ("Terminal history", "", History(v.active())),
@@ -73,21 +77,73 @@ pub fn commands(v: &View) -> Menu {
         ("Stop Web Access", "", Web(macos::WebAction::Stop)),
         #[cfg(not(target_arch = "wasm32"))]
         ("Quit Cormac", "⌘Q", Quit),
-    ];
-    if matches!(v.overlay, Some(Help)) {
-        list.push(("Command palette", "⌘K", Show(Palette)))
-    }
-    list.into_iter()
-        .filter(|(name, _, _)| name.to_lowercase().contains(&v.input.to_lowercase()))
-        .map(|(a, b, c)| (a.into(), b.into(), c))
+    ]
+}
+
+pub fn commands(v: &View) -> Menu {
+    let query = v.input.to_lowercase();
+    catalog(v)
+        .into_iter()
+        .filter(|(name, _, _)| name.to_lowercase().contains(&query))
+        .map(|(name, default, action)| {
+            (
+                name.into(),
+                preferences::binding(v, name, default).into(),
+                action,
+            )
+        })
         .collect()
 }
 pub fn rows(v: &View) -> Menu {
     let mut rows = vec![];
     let mut add = |name: &str, hint: &str, action| rows.push((name.into(), hint.into(), action));
-    let settings = v.state.workspace.settings.clone();
+    let settings = &v.state.workspace.settings;
     match v.overlay.as_ref() {
         Some(Palette | Help) => return commands(v),
+        Some(FileSearch) => {
+            if let Some(list) = &v.found {
+                for (i, e) in list.entries.iter().enumerate() {
+                    let hint = if e.is_dir {
+                        "Open folder"
+                    } else if e.is_image {
+                        "Preview"
+                    } else {
+                        "Show in Files"
+                    };
+                    add(&e.name, hint, FoundFile(i));
+                }
+                if list.truncated {
+                    add(
+                        "Partial results. Refine the path to narrow the search.",
+                        "",
+                        Ignore,
+                    );
+                }
+            } else if v.input.trim().is_empty() {
+                add("Search by file name or relative path", "", Ignore);
+            } else if v.search_delay.is_some() || v.last_search != 0 {
+                add("Searching…", "", Ignore);
+            }
+        }
+        Some(Recent) => {
+            let query = v.input.to_lowercase();
+            for path in &v.state.workspace.recent {
+                if path.to_lowercase().contains(&query) {
+                    let open = v.state.workspace.projects.iter().any(|p| p.root == *path);
+                    add(
+                        path,
+                        if open { "Open" } else { "" },
+                        OpenRecent(path.clone()),
+                    );
+                }
+            }
+            if query.is_empty() {
+                add("Browse for a folder…", "", NewProject);
+                if !v.state.workspace.recent.is_empty() {
+                    add("Clear recent folders", "", Change(Edit::ClearRecent));
+                }
+            }
+        }
         Some(Picker(end)) => {
             add("Terminal", "1", NewCard(*end, None));
             for (i, p) in settings.profiles.iter().enumerate() {
@@ -95,7 +151,7 @@ pub fn rows(v: &View) -> Menu {
             }
             for (slot, (name, content)) in (settings.profiles.len() + 2..).zip([
                 ("File browser", PaneContent::Files(String::new())),
-                ("Image preview", PaneContent::Image(String::new())),
+                ("Image or PDF preview", PaneContent::Image(String::new())),
                 #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
                 ("Web browser", PaneContent::Browser(String::new())),
             ]) {
@@ -149,40 +205,7 @@ pub fn rows(v: &View) -> Menu {
                 );
             }
         }
-        Some(Settings) => {
-            #[cfg(target_os = "macos")]
-            add("Remote Devices", "iroh", Show(RemoteDevices));
-            let mut s = settings.clone();
-            s.light = !s.light;
-            add(
-                if s.light {
-                    "Use light theme"
-                } else {
-                    "Use dark theme"
-                },
-                "",
-                Change(Edit::Settings(s)),
-            );
-            for n in [-1, 1] {
-                let mut s = settings.clone();
-                s.font = s.font.saturating_add_signed(n);
-                add(
-                    if n < 0 {
-                        "Decrease terminal font"
-                    } else {
-                        "Increase terminal font"
-                    },
-                    &format!("{} pt", settings.font),
-                    Change(Edit::Settings(s)),
-                )
-            }
-            add("Add ACP profile…", "", Show(Profile));
-            for (i, cmd) in settings.profiles.iter().enumerate() {
-                let mut s = settings.clone();
-                s.profiles.remove(i);
-                add(cmd, "Remove profile", Change(Edit::Settings(s)))
-            }
-        }
+        Some(Settings) => return preferences::rows(v),
         Some(Options(id)) => {
             if let Some(c) = v.state.chats.get(id) {
                 add("Attach file…", "", Attach(*id));
@@ -282,6 +305,8 @@ pub fn rows(v: &View) -> Menu {
 }
 pub fn heading(v: &View, o: &Overlay) -> String {
     match o {
+        Recent => "Recent folders",
+        FileSearch => "Find project files",
         Palette => "Commands",
         Help => "Keyboard shortcuts",
         Picker(_) => "New card",
@@ -326,6 +351,15 @@ impl View {
         }
     }
     pub fn search(&mut self, port: &mut Port, page: u32) {
+        if matches!(self.overlay, Some(FileSearch)) {
+            self.last_search = if self.input.trim().is_empty() {
+                0
+            } else {
+                self.request(port, Command::FindFiles(self.project, self.input.clone()))
+            };
+            self.dirty = true;
+            return;
+        }
         let mut f = Filter {
             page,
             ..Default::default()
@@ -350,6 +384,65 @@ impl View {
         let mut remember = false;
         self.dirty = true;
         match action {
+            ToggleVim => {
+                vim::toggle(self);
+                return;
+            }
+            Preference(control) => {
+                preferences::activate(self, port, control);
+                return;
+            }
+            ProjectTab(_) | DragTab(..) | QuickHeight => return,
+            FoundFile(i) => {
+                let Some(list) = &self.found else { return };
+                if !self.current().is_some_and(|p| p.root == list.path) {
+                    self.close();
+                    return;
+                }
+                let Some(e) = list.entries.get(i) else { return };
+                let mut reveal = None;
+                let content = if e.is_image {
+                    PaneContent::Image(e.path.clone())
+                } else if e.is_dir {
+                    PaneContent::Files(e.path.clone())
+                } else {
+                    let Some(parent) = std::path::Path::new(&e.path).parent() else {
+                        return;
+                    };
+                    reveal = Some(e.path.clone());
+                    PaneContent::Files(parent.to_string_lossy().into_owned())
+                };
+                let edit = Edit::Open {
+                    project: self.project,
+                    after: self.card().map(|c| c.id),
+                    content,
+                };
+                let request = self.request(
+                    port,
+                    Command::Change {
+                        revision: self.state.workspace.revision,
+                        edit,
+                    },
+                );
+                self.reveal_request = reveal.map(|path| (request, path));
+            }
+            OpenRecent(path) => {
+                if let Some(p) = self
+                    .state
+                    .workspace
+                    .projects
+                    .iter()
+                    .find(|p| p.root == path)
+                {
+                    self.switch(p.id);
+                    remember = true;
+                } else {
+                    self.edit(port, Edit::Project(path));
+                }
+            }
+            Show(Confirm(
+                e @ (Edit::CloseCard(_) | Edit::ClosePane(_) | Edit::CloseProject(_)),
+            )) if self.state.workspace.settings.preferences.skip_confirm => self.edit(port, e),
             Ignore | Resize(..) | Divide(..) | SelectText(..) => return,
             #[cfg(target_os = "macos")]
             Device(action) => {

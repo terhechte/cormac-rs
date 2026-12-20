@@ -17,6 +17,8 @@ extern "C" {
     fn place(layout: &str);
     #[wasm_bindgen(js_namespace = Cormac, js_name = browserEvent)]
     fn next() -> Option<String>;
+    #[wasm_bindgen(js_namespace = Cormac, js_name = browserMotion)]
+    fn motion(id: &str, action: &str);
     #[wasm_bindgen(js_namespace = Cormac, js_name = browserAddress)]
     fn address(id: &str, url: &str, error: &str) -> bool;
 }
@@ -49,6 +51,7 @@ fn events(mut v: ResMut<View>, mut port: ResMut<Port>) {
                 let project = v.project;
                 v.request(&mut port, Command::Remember(project, pane));
             }
+            "vim" if pane == v.active() && v.overlay.is_none() => vim::toggle(&mut v),
             "address" => {
                 let result = cormac_core::browser_address(&value).and_then(|url| {
                     cormac_core::web_address(url.as_str())
@@ -94,8 +97,21 @@ struct BrowserPane<'a> {
     bounds: Option<[f32; 4]>,
     active: bool,
     light: bool,
+    vim: bool,
+    normal: bool,
 }
 
+pub(super) fn navigate(id: Id, command: vim::Motion, _count: usize) {
+    use vim::Motion::*;
+    let action = match command {
+        Back => "back",
+        Forward => "forward",
+        Open => "address",
+        Reload => "reload",
+        _ => return,
+    };
+    motion(&id.to_string(), action);
+}
 fn layout(v: Res<View>, mut previous: Local<String>) {
     if !v.is_changed() {
         return;
@@ -122,6 +138,8 @@ fn layout(v: Res<View>, mut previous: Local<String>) {
                 bounds,
                 active: p.id == v.active(),
                 light: ws.settings.light,
+                vim: ws.settings.preferences.vim,
+                normal: p.id == v.active() && vim::active(&v),
             })
         })
         .collect();

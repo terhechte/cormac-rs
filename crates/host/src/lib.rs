@@ -136,9 +136,20 @@ fn save(path: &Path, value: &impl serde::Serialize) -> std::io::Result<()> {
 fn load_workspace(path: &Path, root: &Path) -> Result<Workspace, String> {
     match fs::read(path) {
         Ok(bytes) => {
-            let w: Workspace = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+            let mut w: Workspace = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
             if !w.valid() {
                 return Err("Unsupported or damaged workspace. Original file left intact.".into());
+            }
+            // Migrate old profiles without repopulating a deliberately cleared list.
+            if w.recent.is_empty()
+                && serde_json::from_slice::<serde_json::Value>(&bytes)
+                    .is_ok_and(|value| value.get("recent").is_none())
+            {
+                for project in w.projects.iter().rev().take(8) {
+                    if !w.recent.contains(&project.root) {
+                        w.recent.push(project.root.clone());
+                    }
+                }
             }
             Ok(w)
         }
@@ -416,12 +427,18 @@ impl Actor {
             return;
         }
         // Keep large, transient replies off the workspace watch channel and replay cache.
-        if let Command::Image(id) | Command::List(id) = req.command {
-            let content = self
-                .state
-                .workspace
-                .pane(id)
-                .and_then(|p| p.content.clone());
+        if let Command::Image(id)
+        | Command::PdfPage(id, _)
+        | Command::List(id)
+        | Command::FindFiles(id, _) = req.command
+        {
+            let ws = &self.state.workspace;
+            let content = match req.command {
+                Command::FindFiles(..) => {
+                    ws.project(id).map(|p| PaneContent::Files(p.root.clone()))
+                }
+                _ => ws.pane(id).and_then(|p| p.content.clone()),
+            };
             let slots = self.media_slots.clone();
             tokio::spawn(async move {
                 let Ok(permit) = slots.acquire_owned().await else {
@@ -435,6 +452,12 @@ impl Actor {
                     match (req.command, content) {
                         (Command::Image(_), Some(PaneContent::Image(path))) => {
                             media::preview(&path).map(|p| result.image = Some(p))
+                        }
+                        (Command::PdfPage(_, page), Some(PaneContent::Image(path))) => {
+                            media::preview_page(&path, page).map(|p| result.image = Some(p))
+                        }
+                        (Command::FindFiles(_, query), Some(PaneContent::Files(root))) => {
+                            media::find(&root, &query).map(|d| result.listing = Some(d))
                         }
                         (Command::List(_), Some(PaneContent::Files(path))) => {
                             media::list(&path).map(|d| result.listing = Some(d))

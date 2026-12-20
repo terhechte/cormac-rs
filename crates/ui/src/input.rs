@@ -82,17 +82,12 @@ pub(super) fn shortcut(
     shift: bool,
     alt: bool,
 ) -> Option<Action> {
-    use KeyCode::*;
-    if ctrl && key == Space {
-        return Some(Max);
-    }
-    if alt && key == KeyCode::Tab {
-        return Some(Cycle(if shift { -1 } else { 1 }));
-    }
-    if !cmd {
-        return None;
-    }
-    if let Some(i) = digit(key) {
+    if cmd
+        && !ctrl
+        && !shift
+        && !alt
+        && let Some(i) = digit(key)
+    {
         return v
             .state
             .workspace
@@ -100,45 +95,35 @@ pub(super) fn shortcut(
             .get(i)
             .map(|p| Action::Project(p.id));
     }
-    Some(match key {
-        KeyQ => Quit,
-        KeyN if alt => NewProject,
-        KeyN => Show(Picker(shift)),
-        KeyC if shift => NewAgent,
-        KeyK => Show(Palette),
-        KeyF if alt => OpenPane(false, PaneContent::Files(String::new())),
-        KeyF => Show(Search),
-        #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
-        KeyT => OpenPane(false, PaneContent::Browser(String::new())),
-        #[cfg(not(target_arch = "wasm32"))]
-        KeyO => PickImage,
-        KeyA if shift => Show(Center),
-        Period => Show(Map(
-            if shift {
-                MapScope::All(None)
-            } else {
-                MapScope::Current
-            },
-            None,
-        )),
-        Comma => Show(Settings),
-        Slash => Show(Overlay::Help),
-        KeyD => Change(Edit::Split(
-            v.pane,
-            if shift { Axis::Columns } else { Axis::Rows },
-        )),
-        KeyW if shift => Show(Confirm(Edit::CloseProject(v.project))),
-        KeyW if ctrl => Show(Confirm(Edit::ClosePane(v.pane))),
-        KeyW => Show(Confirm(Edit::CloseCard(v.pane))),
-        BracketRight if shift => Action::Tab(1),
-        BracketLeft if shift => Action::Tab(-1),
-        BracketRight => Step(1),
-        BracketLeft => Step(-1),
-        ArrowRight if ctrl => Change(Edit::Move(v.pane, 1)),
-        ArrowLeft if ctrl => Change(Edit::Move(v.pane, -1)),
-        Backquote => Quick,
-        _ => return None,
-    })
+    if !cmd && !ctrl && !alt {
+        return None;
+    }
+    let chord = preferences::chord(key, cmd, ctrl, shift, alt)?;
+    if chord == "⌘R"
+        && matches!(
+            v.state
+                .workspace
+                .pane(v.active())
+                .and_then(|p| p.content.as_ref()),
+            Some(PaneContent::Files(_) | PaneContent::Browser(_))
+        )
+    {
+        return None;
+    }
+    // Preserve the alternate Swift shortcuts and the unshifted help key.
+    let alias = match chord.as_str() {
+        "⇧⌘L" => Some(("Web browser", "⌘T")),
+        "⇧⌘F" => Some(("File browser", "⌥⌘F")),
+        "⌘/" => Some(("Shortcuts", "⌘?")),
+        _ => None,
+    };
+    menus::catalog(v)
+        .into_iter()
+        .find(|(name, default, _)| {
+            let binding = preferences::binding(v, name, default);
+            binding == chord || alias == Some((*name, binding))
+        })
+        .map(|(_, _, a)| a)
 }
 pub fn keys(
     mut events: MessageReader<KeyboardInput>,
@@ -162,10 +147,26 @@ pub fn keys(
             }
             Some(Ok(text)) => {
                 if let Some(o) = &v.overlay {
-                    if matches!(o, Palette | Search | RenameProject | Profile | MacPath(_)) {
+                    if matches!(o, Settings) && v.preferences.color.is_some() {
+                        v.input = text;
+                        v.dirty = true;
+                    } else if matches!(
+                        o,
+                        Palette
+                            | Recent
+                            | FileSearch
+                            | Search
+                            | RenameProject
+                            | Profile
+                            | MacPath(_)
+                    ) {
                         v.input.push_str(&text);
                         v.dirty = true;
-                        if matches!(o, Search) {
+                        if matches!(o, Search | FileSearch) {
+                            v.found = None;
+                            v.last_search = 0;
+                            v.skip = 0;
+                            v.choice = 0;
                             v.search_delay = Some(0.12)
                         }
                     }
@@ -187,6 +188,7 @@ pub fn keys(
         #[cfg(target_arch = "wasm32")]
         if (cmd || ctrl && shift)
             && k == KeyV
+            && v.preferences.recording.is_none()
             && (v.overlay.is_some() || !v.state.chats.contains_key(&v.active()))
         {
             v.paste = Some((
@@ -196,11 +198,18 @@ pub fn keys(
             v.restore = true;
             continue;
         }
+        if matches!(v.overlay, Some(Settings))
+            && ((e.repeat && v.preferences.recording.is_some())
+                || preferences::key(v, &mut port, e, cmd, ctrl, shift, alt))
+        {
+            v.restore = true;
+            continue;
+        }
         if cmd && k == KeyQ {
             action = Some(Quit)
         } else if let Some(o) = v.overlay.clone() {
             v.restore = true;
-            if k == Escape || cmd && k == Period {
+            if k == Escape || matches!(shortcut(v, k, cmd, ctrl, shift, alt), Some(Show(Map(..)))) {
                 action = Some(Dismiss)
             } else if let Map(project, card) = o {
                 if !e.repeat {
@@ -226,15 +235,23 @@ pub fn keys(
                     } else {
                         (v.choice + if down { 1 } else { items - 1 }) % items
                     };
+                    let capacity = if matches!(o, Settings) {
+                        draw::settings::capacity(v.size.y)
+                    } else {
+                        (((v.size.y - 200.) / 38.) as usize).clamp(2, 6)
+                    };
                     v.skip = v
-                        .choice
-                        .saturating_sub((((v.size.y - 200.) / 38.) as usize).clamp(2, 6) - 1);
+                        .skip
+                        .clamp(v.choice.saturating_sub(capacity - 1), v.choice);
                     v.dirty = true
                 } else if matches!(k, Enter | NumpadEnter) {
                     action = rows.get(v.choice).map(|r| r.2.clone())
                 } else if matches!(o, Picker(_)) && digit(k).is_some() {
                     action = rows.get(digit(k).unwrap()).map(|r| r.2.clone())
-                } else if matches!(o, Palette | Search | RenameProject | Profile | MacPath(_)) {
+                } else if matches!(
+                    o,
+                    Palette | Recent | FileSearch | Search | RenameProject | Profile | MacPath(_)
+                ) {
                     if k == Backspace {
                         v.input.pop();
                     } else if cmd && k == KeyV {
@@ -252,13 +269,22 @@ pub fn keys(
                     v.choice = 0;
                     v.skip = 0;
                     v.dirty = true;
-                    if matches!(o, Search) {
+                    if matches!(o, Search | FileSearch) {
+                        v.found = None;
                         v.last_search = 0;
                         v.results.clear();
                         v.search_delay = Some(0.12);
                     }
                 }
             }
+        } else if ctrl && !cmd && !alt && k == Semicolon && vim::eligible(v) {
+            if !e.repeat {
+                vim::toggle(v);
+            }
+            continue;
+        } else if !cmd && !alt && !ctrl && vim::active(v) {
+            vim::key(v, &mut port, k, shift);
+            continue;
         } else if let Some(a) = shortcut(v, k, cmd, ctrl, shift, alt) {
             if !e.repeat {
                 action = Some(a)
@@ -322,7 +348,8 @@ pub fn pointer(
     let v = &mut *view;
     let Some(pos) = w.cursor_position() else {
         if !buttons.pressed(MouseButton::Left) {
-            v.drag = None;
+            v.dirty |= v.drag.take().is_some();
+            v.quick_preview = None;
         }
         events.clear();
         return;
@@ -354,6 +381,12 @@ pub fn pointer(
                         .projects
                         .len()
                         .saturating_sub(draw::minimap::rows_visible(v.size.y))
+                        + 1
+                }
+                Settings => {
+                    menus::rows(v)
+                        .len()
+                        .saturating_sub(draw::settings::capacity(v.size.y))
                         + 1
                 }
                 _ => menus::rows(v).len(),
@@ -403,8 +436,15 @@ pub fn pointer(
             .map(|(_, a)| a.clone());
         if let Some(a) = hit {
             v.restore = true;
+            if matches!(v.overlay, Some(Overlay::Settings))
+                && matches!(a, Action::Preference(_))
+                && let Some(row) = draw::settings::row_at(v, pos.y)
+            {
+                v.choice = row;
+            }
             match a {
-                Resize(..) | Divide(..) => v.drag = Some(a),
+                ProjectTab(id) => v.drag = Some(DragTab(id, pos, None)),
+                Resize(..) | Divide(..) | QuickHeight => v.drag = Some(a),
                 _ => v.act(a, &mut port, &mut exit),
             }
         } else if v.overlay.is_some() {
@@ -430,6 +470,52 @@ pub fn pointer(
     if let Some(a) = v.drag.clone() {
         let released = buttons.just_released(MouseButton::Left);
         match a {
+            DragTab(id, origin, previous) => {
+                if previous.is_none() && origin.distance(pos) < 5. {
+                    if released {
+                        let action = if id == v.project {
+                            Show(Overlay::Project)
+                        } else {
+                            Action::Project(id)
+                        };
+                        v.act(action, &mut port, &mut exit);
+                    }
+                } else {
+                    let target = v
+                        .boxes
+                        .iter()
+                        .filter_map(|(r, a)| match a {
+                            ProjectTab(id) => Some((*id, (r.center().x - pos.x).abs() as u32)),
+                            _ => None,
+                        })
+                        .min_by_key(|(_, d)| *d)
+                        .map(|(id, _)| id);
+                    if released && (0.0..=60.).contains(&pos.y) {
+                        let tabs = &v.state.workspace.projects;
+                        if let Some(from) = tabs.iter().position(|p| p.id == id)
+                            && let Some(to) = tabs.iter().position(|p| Some(p.id) == target)
+                            && from != to
+                        {
+                            v.edit(&mut port, Edit::MoveProject(id, to as i32 - from as i32));
+                        }
+                    } else {
+                        v.drag = Some(DragTab(id, origin, target));
+                    }
+                    v.dirty = true;
+                }
+            }
+            QuickHeight => {
+                let percent = ((v.size.y - 40. - pos.y) * 100. / v.size.y)
+                    .round()
+                    .clamp(15., 70.) as u16;
+                v.dirty = true;
+                v.quick_preview = (!released).then_some(percent);
+                if released {
+                    let mut settings = v.state.workspace.settings.clone();
+                    settings.preferences.quick_height = percent;
+                    v.edit(&mut port, Edit::Settings(settings));
+                }
+            }
             Resize(id, x) => {
                 let width = (pos.x - x).clamp(320., 2560.);
                 if released {
@@ -521,6 +607,89 @@ mod tests {
             window: Entity::PLACEHOLDER,
         }
     }
+    #[test]
+    fn shortcuts_follow_the_recorder_and_keep_contextual_reload() {
+        use KeyCode::*;
+        let mut v = View::default();
+        let mut port = Port(Box::new(TestClient));
+        let id = v
+            .state
+            .workspace
+            .edit(Edit::Project("/tmp".into()))
+            .unwrap()
+            .unwrap();
+        v.select(id);
+        assert!(matches!(
+            shortcut(&v, KeyR, true, false, false, false),
+            Some(Show(Recent))
+        ));
+        assert!(matches!(
+            shortcut(&v, KeyCode::Tab, false, false, true, true),
+            Some(Cycle(-1))
+        ));
+        v.preferences.recording = Some("Minimap");
+        let e = event(KeyK, Key::Character("k".into()), "k");
+        preferences::key(&mut v, &mut port, &e, true, false, false, false);
+        assert!(v.toast.contains("Command palette"));
+        assert_eq!(v.preferences.recording, Some("Minimap"));
+        v.state
+            .workspace
+            .settings
+            .preferences
+            .bindings
+            .insert("Minimap".into(), "⇧⌘B".into());
+        assert!(matches!(
+            shortcut(&v, KeyB, true, false, true, false),
+            Some(Show(Map(..)))
+        ));
+        assert!(shortcut(&v, Period, true, false, false, false).is_none());
+        let id = v
+            .state
+            .workspace
+            .edit(Edit::Open {
+                project: 1,
+                after: None,
+                content: PaneContent::Files("/tmp".into()),
+            })
+            .unwrap()
+            .unwrap();
+        v.select(id);
+        assert!(shortcut(&v, KeyR, true, false, false, false).is_none());
+    }
+
+    #[test]
+    fn vim_is_local_to_nonterminal_panes() {
+        let mut v = View::default();
+        let mut port = Port(Box::new(TestClient));
+        let term = v
+            .state
+            .workspace
+            .edit(Edit::Project("/tmp".into()))
+            .unwrap()
+            .unwrap();
+        v.select(term);
+        v.state.workspace.settings.preferences.vim = true;
+        vim::toggle(&mut v);
+        assert!(!vim::active(&v));
+        let files = v
+            .state
+            .workspace
+            .edit(Edit::Open {
+                project: 1,
+                after: None,
+                content: PaneContent::Files("/tmp".into()),
+            })
+            .unwrap()
+            .unwrap();
+        v.select(files);
+        vim::toggle(&mut v);
+        vim::key(&mut v, &mut port, KeyCode::KeyV, false);
+        assert_eq!(vim::indicator(&v).as_deref(), Some("VISUAL"));
+        vim::key(&mut v, &mut port, KeyCode::KeyH, true);
+        assert_eq!(v.active(), term);
+        assert!(!vim::eligible(&v));
+    }
+
     #[test]
     fn current_digits_target_the_active_card_and_all_keeps_its_scope() {
         let mut v = View::default();

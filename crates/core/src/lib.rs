@@ -69,7 +69,7 @@ pub type Id = u64;
 pub const VERSION: u32 = 1;
 pub const IMAGE_EXTENSIONS: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "webp", "tiff", "tif", "bmp", "heic", "heif", "avif", "ico",
-    "icns", "svg",
+    "icns", "svg", "pdf",
 ];
 pub fn is_image_path(path: &str) -> bool {
     path.rsplit_once('.')
@@ -304,13 +304,93 @@ impl Project {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Settings {
+    #[serde(default)]
+    pub preferences: Box<Preferences>,
     pub profiles: Vec<String>,
     pub font: u16,
     pub light: bool,
 }
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Cursor {
+    #[default]
+    Block,
+    Bar,
+    Underline,
+}
+
+/// Swift Cormac theme interchange. Retain unrecognized tokens on export.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct ThemeFile {
+    #[serde(rename = "formatVersion")]
+    pub version: u32,
+    pub name: String,
+    pub colors: BTreeMap<String, String>,
+    #[serde(default)]
+    pub numbers: BTreeMap<String, f32>,
+}
+impl ThemeFile {
+    pub fn valid(&self) -> bool {
+        self.version == 1
+            && !self.name.trim().is_empty()
+            && self.name.len() <= 128
+            && !self.colors.is_empty()
+            && self.colors.len() <= 512
+            && self.numbers.len() <= 512
+            && self.colors.iter().all(|(k, v)| {
+                k.len() <= 128
+                    && v.strip_prefix('#').is_some_and(|s| {
+                        matches!(s.len(), 6 | 8) && s.bytes().all(|c| c.is_ascii_hexdigit())
+                    })
+            })
+            && self
+                .numbers
+                .iter()
+                .all(|(k, n)| k.len() <= 128 && n.is_finite())
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Preferences {
+    pub card_width: u16,
+    pub quick_height: u16,
+    pub vim: bool,
+    pub skip_confirm: bool,
+    pub cursor: Cursor,
+    pub blink: bool,
+    pub bindings: BTreeMap<String, String>,
+    pub theme: Option<ThemeFile>,
+}
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            card_width: 640,
+            quick_height: 32,
+            vim: false,
+            skip_confirm: false,
+            cursor: Cursor::Block,
+            blink: true,
+            bindings: BTreeMap::new(),
+            theme: None,
+        }
+    }
+}
+impl Preferences {
+    fn valid(&self) -> bool {
+        (320..=2560).contains(&self.card_width)
+            && (15..=70).contains(&self.quick_height)
+            && self.bindings.len() <= 128
+            && self
+                .bindings
+                .iter()
+                .all(|(k, v)| k.len() <= 64 && v.len() <= 32)
+            && self.theme.as_ref().is_none_or(ThemeFile::valid)
+    }
+}
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            preferences: Box::default(),
             profiles: vec![
                 "codex-acp".into(),
                 "claude-agent-acp".into(),
@@ -329,6 +409,8 @@ pub struct Workspace {
     pub projects: Vec<Project>,
     pub selected: Id,
     pub settings: Settings,
+    #[serde(default)]
+    pub recent: Vec<String>,
 }
 impl Default for Workspace {
     fn default() -> Self {
@@ -339,12 +421,14 @@ impl Default for Workspace {
             projects: vec![],
             selected: 0,
             settings: Settings::default(),
+            recent: Vec::new(),
         }
     }
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub enum Edit {
     Project(String),
+    ClearRecent,
     Rename(Id, String),
     Color(Id, usize),
     MoveProject(Id, i32),
@@ -374,10 +458,13 @@ pub enum Edit {
     Settings(Settings),
 }
 fn shift<T>(list: &mut [T], index: usize, by: i32) {
-    list.swap(
-        index,
-        index.saturating_add_signed(by as isize).min(list.len() - 1),
-    )
+    let dest = index.saturating_add_signed(by as isize).min(list.len() - 1);
+    if dest > index {
+        list[index..=dest].rotate_left(1)
+    }
+    if dest < index {
+        list[dest..=index].rotate_right(1)
+    }
 }
 impl Workspace {
     pub fn project(&self, id: Id) -> Option<&Project> {
@@ -425,6 +512,8 @@ impl Workspace {
         let mut ids = HashSet::new();
         let mut add = |id| id != 0 && id < self.next && ids.insert(id);
         self.version == VERSION
+            && self.settings.preferences.valid()
+            && self.recent.len() <= 8
             && self.next < u64::MAX - 4
             && (self.projects.is_empty() || self.project(self.selected).is_some())
             && self.projects.iter().all(|p| {
@@ -468,7 +557,11 @@ impl Workspace {
         let new = self.next;
         let mut focus = None;
         match e {
+            ClearRecent => self.recent.clear(),
             Project(root) => {
+                self.recent.retain(|p| p != &root);
+                self.recent.insert(0, root.clone());
+                self.recent.truncate(8);
                 let name = root
                     .trim_end_matches('/')
                     .rsplit('/')
@@ -493,6 +586,9 @@ impl Workspace {
                 });
             }
             Settings(mut s) => {
+                if !s.preferences.valid() {
+                    return Err("Invalid workspace preferences".into());
+                }
                 s.font = s.font.clamp(10, 32);
                 s.profiles.retain(|p| !p.trim().is_empty());
                 self.settings = s;
@@ -574,7 +670,7 @@ impl Workspace {
                                 } else if agent.is_some() {
                                     760.
                                 } else {
-                                    640.
+                                    self.settings.preferences.card_width as f32
                                 },
                                 tree: Tree::Leaf(Pane {
                                     id: new + 1,
@@ -713,6 +809,8 @@ pub enum Command {
     Navigate(Id, PaneContent),
     List(Id),
     Image(Id),
+    PdfPage(Id, usize),
+    FindFiles(Id, String),
     Retry(Id),
     Read(Id),
     Search(Filter),
@@ -908,6 +1006,67 @@ pub trait Client: Send + Sync + 'static {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recent_and_tab_order_are_independent() {
+        let mut w = Workspace::default();
+        for n in 0..10 {
+            w.edit(Edit::Project(format!("/demo/{n}"))).unwrap();
+        }
+        let first = w.projects[0].id;
+        w.edit(Edit::MoveProject(first, 3)).unwrap();
+        assert_eq!(
+            w.projects
+                .iter()
+                .take(4)
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>(),
+            ["1", "2", "3", "0"]
+        );
+        w.edit(Edit::MoveProject(first, -9)).unwrap();
+        assert_eq!(w.projects[0].id, first);
+        w.edit(Edit::Project("/demo/5".into())).unwrap();
+        assert_eq!(w.recent.len(), 8);
+        assert_eq!(w.recent[0], "/demo/5");
+        assert_eq!(w.recent[1], "/demo/9");
+        assert_eq!(
+            w.recent.iter().filter(|s| s.as_str() == "/demo/5").count(),
+            1
+        );
+        w.edit(Edit::ClearRecent).unwrap();
+        assert!(w.recent.is_empty());
+        assert_eq!(w.projects.len(), 11);
+    }
+
+    #[test]
+    fn old_workspaces_get_defaults_and_only_valid_settings_are_saved() {
+        let mut json = serde_json::to_value(Workspace::default()).unwrap();
+        json.as_object_mut().unwrap().remove("recent");
+        json["settings"]
+            .as_object_mut()
+            .unwrap()
+            .remove("preferences");
+        let mut w: Workspace = serde_json::from_value(json).unwrap();
+        assert_eq!(w, Workspace::default());
+        let mut settings = w.settings.clone();
+        settings.preferences.quick_height = 99;
+        assert!(w.edit(Edit::Settings(settings)).is_err());
+        assert_eq!(w.settings, Settings::default());
+        let mut settings = w.settings.clone();
+        settings.preferences.card_width = 840;
+        settings.preferences.vim = true;
+        settings
+            .preferences
+            .bindings
+            .insert("Minimap".into(), "⌘B".into());
+        w.edit(Edit::Settings(settings)).unwrap();
+        w.edit(Edit::Project("/demo".into())).unwrap();
+        assert_eq!(w.projects[0].cards[0].width, 840.);
+        assert_eq!(
+            serde_json::from_slice::<Workspace>(&serde_json::to_vec(&w).unwrap()).unwrap(),
+            w
+        );
+    }
+
     #[test]
     fn only_validated_web_urls_can_reach_a_host_browser() {
         for input in [

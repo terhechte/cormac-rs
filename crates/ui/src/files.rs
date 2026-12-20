@@ -49,6 +49,7 @@ struct Browser {
     path: String,
     listing: Option<DirectoryListing>,
     pending: Option<Id>,
+    reveal: Option<String>,
     error: Option<String>,
     back: Vec<String>,
     forward: Vec<String>,
@@ -70,8 +71,13 @@ struct Browser {
     hits: Vec<(Rect, Target)>,
 }
 
-#[cfg(target_arch = "wasm32")]
 impl State {
+    pub(super) fn reveal(&mut self, id: Id, path: String) {
+        let b = self.0.entry(id).or_default();
+        b.reveal = Some(path);
+        b.reveal_result();
+    }
+    #[cfg(target_arch = "wasm32")]
     pub(super) fn paste(&mut self, id: Id, text: &str) {
         if let Some(b) = self.0.get_mut(&id) {
             b.filter(text)
@@ -155,8 +161,22 @@ impl Browser {
         self.cursor = self.selected.first().copied();
         self.refresh_visible();
         self.scroll = previous_scroll.min(self.max_scroll());
+        self.reveal_result();
         // Incoming rows can reuse indices. Invalidate previous hit targets until repaint.
         self.hits.clear();
+    }
+
+    fn reveal_result(&mut self) {
+        let Some(listing) = &self.listing else { return };
+        let Some(path) = self.reveal.take() else {
+            return;
+        };
+        if let Some(i) = listing.entries.iter().position(|e| e.path == path) {
+            self.hidden |= listing.entries[i].name.starts_with('.');
+            self.refresh_visible();
+            self.select(i, false, false);
+            self.reveal_cursor();
+        }
     }
 
     fn entry(&self, index: usize) -> Option<&FileEntry> {
@@ -535,7 +555,7 @@ fn interact(
                 }
             }
         }
-        if id == v.active() {
+        if id == v.active() && !vim::active(&v) {
             for (event, mods) in design::keyboard::key_presses(typed.read(), &keys) {
                 if let Some(a) = b.key(event, mods.command(), mods.control(), mods.shift()) {
                     target = Some(a)
@@ -550,6 +570,51 @@ fn interact(
     }
     typed.clear();
     v.files.0 = panes;
+}
+
+pub(super) fn navigate(
+    v: &mut View,
+    port: &mut Port,
+    id: Id,
+    motion: vim::Motion,
+    n: usize,
+    visual: bool,
+) {
+    use vim::Motion::*;
+    let Some(mut b) = v.files.0.remove(&id) else {
+        return;
+    };
+    let count = n as isize;
+    let page = (b.body_height() / ROW).floor().max(1.) as isize;
+    if b.cursor.is_none() && !b.visible.is_empty() {
+        b.select(b.visible[0], false, false);
+    }
+    let action = match motion {
+        Left | Start => Some(Target::Up),
+        Open | Right => Some(Target::Open),
+        Search => Some(Target::Search),
+        Copy => Some(Target::Copy),
+        Reload => Some(Target::Reload),
+        _ => {
+            let delta = match motion {
+                Up => -count,
+                Down => count,
+                PageUp => -page * count,
+                PageDown => page * count,
+                Top => isize::MIN,
+                Bottom | End => isize::MAX,
+                _ => 0,
+            };
+            b.move_by(delta, visual);
+            None
+        }
+    };
+    if let Some(target) = action
+        && let Some(a) = b.activate(target, false, false, 0.)
+    {
+        b.dispatch(id, a, v, port);
+    }
+    v.files.0.insert(id, b);
 }
 
 #[derive(Component)]

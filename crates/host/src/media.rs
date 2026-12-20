@@ -56,6 +56,97 @@ pub fn list(path: &str) -> Result<DirectoryListing, String> {
     Ok(listing)
 }
 
+/// Search project-relative paths only. Do not follow symlinks or traverse
+/// dependency trees. Bound both the walk and the reply, even for a home folder.
+pub fn find(root: &str, query: &str) -> Result<DirectoryListing, String> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() || query.len() > 512 {
+        return Err("Enter a path up to 512 bytes".into());
+    }
+    let root = Path::new(root);
+    let mut listing = DirectoryListing {
+        path: root.to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+    let mut stack = vec![root.to_owned()];
+    let mut budget = 100_000usize;
+    let mut hits = vec![];
+    'walk: while let Some(dir) = stack.pop() {
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if dir == root => return Err(format!("Cannot search project: {e}")),
+            Err(_) => {
+                listing.truncated = true;
+                continue;
+            }
+        };
+        for entry in entries {
+            if budget == 0 {
+                listing.truncated = true;
+                break 'walk;
+            }
+            budget -= 1;
+            let Ok(entry) = entry else { continue };
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if !kind.is_dir() && !kind.is_file() {
+                continue;
+            }
+            let file = entry.path();
+            let Some(name) = file.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if kind.is_dir()
+                && matches!(
+                    name,
+                    ".git" | "target" | "node_modules" | ".build" | ".venv"
+                )
+            {
+                continue;
+            }
+            let Some(path) = file.to_str() else { continue };
+            let Some(relative) = file.strip_prefix(root).ok().and_then(Path::to_str) else {
+                continue;
+            };
+            if relative.to_lowercase().contains(&query) {
+                let lower = name.to_lowercase();
+                let rank = if lower == query {
+                    0
+                } else if lower.starts_with(&query) {
+                    1
+                } else if lower.contains(&query) {
+                    2
+                } else {
+                    3
+                };
+                hits.push((
+                    rank,
+                    FileEntry {
+                        name: relative.to_owned(),
+                        path: path.into(),
+                        is_dir: kind.is_dir(),
+                        is_image: kind.is_file() && is_image_path(path),
+                        ..Default::default()
+                    },
+                ));
+                if hits.len() >= 512 {
+                    hits.sort_unstable_by(|a, b| (a.0, &a.1.name).cmp(&(b.0, &b.1.name)));
+                    hits.truncate(100);
+                    listing.truncated = true;
+                }
+            }
+            if kind.is_dir() {
+                stack.push(file);
+            }
+        }
+    }
+    hits.sort_unstable_by(|a, b| (a.0, &a.1.name).cmp(&(b.0, &b.1.name)));
+    listing.truncated |= hits.len() > 100;
+    listing.entries = hits.into_iter().take(100).map(|(_, e)| e).collect();
+    Ok(listing)
+}
+
 fn neighbors(path: &Path, image: &mut ImagePreview) {
     image.position = 1;
     image.total = 1;
@@ -70,6 +161,7 @@ fn neighbors(path: &Path, image: &mut ImagePreview) {
             continue;
         };
         if is_image_path(name)
+            && !name.to_ascii_lowercase().ends_with(".pdf")
             && (!name.starts_with('.') || candidate == path)
             && candidate.is_file()
             && let Some(s) = candidate.to_str()
@@ -87,6 +179,10 @@ fn neighbors(path: &Path, image: &mut ImagePreview) {
 }
 
 pub fn preview(path: &str) -> Result<ImagePreview, String> {
+    preview_page(path, 1)
+}
+
+pub fn preview_page(path: &str, page: usize) -> Result<ImagePreview, String> {
     if !is_image_path(path) {
         return Err("Choose a supported image file".into());
     }
@@ -100,6 +196,9 @@ pub fn preview(path: &str) -> Result<ImagePreview, String> {
         .and_then(|s| s.to_str())
         .unwrap_or_default()
         .to_ascii_uppercase();
+    if page == 0 || (page != 1 && format != "PDF") {
+        return Err("Invalid page number".into());
+    }
     let limit = if format == "SVG" {
         8 * 1024 * 1024
     } else {
@@ -121,6 +220,9 @@ pub fn preview(path: &str) -> Result<ImagePreview, String> {
     if bytes.len() as u64 > limit {
         return Err(too_large());
     }
+    if format == "PDF" {
+        return pdf(&bytes, page);
+    }
     let mut image = if format == "SVG" {
         svg(&bytes)?
     } else {
@@ -139,6 +241,78 @@ pub fn preview(path: &str) -> Result<ImagePreview, String> {
     }
     neighbors(path, &mut image);
     Ok(image)
+}
+
+#[cfg(target_os = "macos")]
+fn pdf(bytes: &[u8], position: usize) -> Result<ImagePreview, String> {
+    use objc2_core_foundation::{CFData, CGPoint, CGRect, CGSize};
+    use objc2_core_graphics::{
+        CGBitmapContextCreate, CGColorSpace, CGContext, CGDataProvider, CGImageAlphaInfo,
+        CGImageByteOrderInfo, CGPDFBox, CGPDFDocument, CGPDFPage, kCGColorSpaceSRGB,
+    };
+    let data = CFData::from_bytes(bytes);
+    let source = CGDataProvider::with_cf_data(Some(&data)).ok_or("Cannot read PDF")?;
+    let doc = CGPDFDocument::with_provider(Some(&source)).ok_or("Invalid PDF document")?;
+    if !CGPDFDocument::is_unlocked(Some(&doc)) {
+        return Err("Password-protected PDF".into());
+    }
+    let total = CGPDFDocument::number_of_pages(Some(&doc));
+    if !(1..=total).contains(&position) {
+        return Err("Page outside document".into());
+    }
+    let page = CGPDFDocument::page(Some(&doc), position).ok_or("Cannot read PDF page")?;
+    let area = CGPDFPage::box_rect(Some(&page), CGPDFBox::CropBox);
+    let (mut w, mut h) = (area.size.width, area.size.height);
+    if !w.is_finite() || !h.is_finite() || w <= 0. || h <= 0. {
+        return Err("Invalid PDF page size".into());
+    }
+    if CGPDFPage::rotation_angle(Some(&page)).rem_euclid(180) == 90 {
+        std::mem::swap(&mut w, &mut h)
+    }
+    let scale = (2560. / w.max(h)).min(3.);
+    let width = (w * scale).round().clamp(1., 2560.) as usize;
+    let height = (h * scale).round().clamp(1., 2560.) as usize;
+    let mut rgba = vec![255; 4 * width * height];
+    let rect = CGRect::new(CGPoint::new(0., 0.), CGSize::new(w, h));
+    let transform = CGPDFPage::drawing_transform(Some(&page), CGPDFBox::CropBox, rect, 0, true);
+    // SAFETY: the initialized white RGBA bitmap stays exclusively borrowed
+    // by this context until its release at the end of this block.
+    unsafe {
+        let space =
+            CGColorSpace::with_name(Some(kCGColorSpaceSRGB)).ok_or("Missing sRGB color space")?;
+        let ctx = CGBitmapContextCreate(
+            rgba.as_mut_ptr().cast(),
+            width,
+            height,
+            8,
+            width * 4,
+            Some(&space),
+            CGImageAlphaInfo::PremultipliedLast.0 | CGImageByteOrderInfo::Order32Big.0,
+        )
+        .ok_or("Cannot render page")?;
+        // The aspect-preserving PDF drawing transform only scales down.
+        // Match the native page box first, then rasterize at preview resolution.
+        CGContext::scale_ctm(Some(&ctx), scale, scale);
+        CGContext::concat_ctm(Some(&ctx), transform);
+        CGContext::draw_pdf_page(Some(&ctx), Some(&page));
+    }
+    Ok(ImagePreview {
+        rgba,
+        width: width as u32,
+        height: height as u32,
+        original_width: width as u32,
+        original_height: height as u32,
+        bytes: bytes.len() as u64,
+        format: "PDF".into(),
+        position,
+        total,
+        ..Default::default()
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn pdf(_: &[u8], _: usize) -> Result<ImagePreview, String> {
+    Err("PDF preview requires a Mac host".into())
 }
 
 fn svg(bytes: &[u8]) -> Result<ImagePreview, String> {
@@ -279,6 +453,65 @@ fn raster(_bytes: &[u8]) -> Result<ImagePreview, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn project_search_orders_matches_and_skips_links_and_build_trees() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for sub in ["docs", "target", "node_modules", ".git"] {
+            fs::create_dir(root.join(sub)).unwrap();
+            fs::write(root.join(sub).join("readme.pdf"), []).unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root, root.join("loop")).unwrap();
+        fs::write(root.join("my-readme.pdf"), []).unwrap();
+        let results = find(root.to_str().unwrap(), "README.pdf").unwrap();
+        assert_eq!(results.entries.len(), 2);
+        assert!(results.entries[0].is_image);
+        assert_eq!(results.entries[0].name, "docs/readme.pdf");
+        assert!(find(root.to_str().unwrap(), " ").is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn pdf_pages_are_rendered_individually_and_bounds_checked() {
+        let mut bytes = String::from("%PDF-1.4\n");
+        let mut offsets = String::new();
+        for (i, obj) in [
+            "/Type /Catalog /Pages 2 0 R",
+            "/Type /Pages /Count 2 /Kids [3 0 R 4 0 R]",
+            "/Type /Page /Parent 2 0 R /MediaBox [0 0 20 30] /Resources << >> /Contents 5 0 R",
+            "/Type /Page /Parent 2 0 R /MediaBox [0 0 20 30] /Rotate 90 /Resources << >> /Contents 5 0 R",
+        ]
+        .iter()
+        .enumerate()
+        {
+            offsets.push_str(&format!("{:010} 00000 n \n", bytes.len()));
+            bytes.push_str(&format!("{} 0 obj\n<< {} >>\nendobj\n", i + 1, obj));
+        }
+        let fill = "0 0 20 30 re f";
+        offsets.push_str(&format!("{:010} 00000 n \n", bytes.len()));
+        bytes.push_str(&format!(
+            "5 0 obj\n<< /Length {} >>\nstream\n{fill}\nendstream\nendobj\n",
+            fill.len()
+        ));
+        let start = bytes.len();
+        bytes.push_str(&format!("xref\n0 6\n0000000000 65535 f \n{offsets}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n"));
+        let doc = bytes.as_bytes();
+        let first = pdf(doc, 1).unwrap();
+        let second = pdf(doc, 2).unwrap();
+        assert_eq!((first.width, first.height, first.total), (60, 90, 2));
+        assert_eq!((second.width, second.height, second.position), (90, 60, 2));
+        assert_eq!(second.rgba.len(), 90 * 60 * 4);
+        for page in [first, second] {
+            assert!(
+                page.rgba.as_chunks::<4>().0.iter().all(|p| p[0] < 16),
+                "full-page drawing must reach every edge"
+            );
+        }
+        assert!(pdf(doc, 0).is_err());
+        assert!(pdf(doc, 3).is_err());
+    }
+
     #[test]
     fn rejects_bad_images_and_oversize_files() {
         let dir = tempfile::tempdir().unwrap();

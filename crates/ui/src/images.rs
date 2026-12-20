@@ -22,6 +22,7 @@ pub(super) struct Gallery {
 
 #[derive(Default)]
 struct PreviewPane {
+    page: usize,
     path: String,
     request: Option<Id>,
     data: Option<ImagePreview>,
@@ -59,6 +60,34 @@ struct Geometry {
     dpi: f32,
 }
 
+pub(super) fn navigate(gallery: &mut Gallery, id: Id, motion: vim::Motion, n: usize) {
+    use vim::Motion::*;
+    let Some(pane) = gallery.panes.get_mut(&id).filter(|p| p.data.is_some()) else {
+        return;
+    };
+    let g = pane.geometry();
+    let step = n as f32 * 42.;
+    match motion {
+        Up => pane.camera.offset.y += step,
+        Down => pane.camera.offset.y -= step,
+        Left => pane.camera.offset.x += step,
+        Right => pane.camera.offset.x -= step,
+        Top => pane.camera.offset.y = f32::MAX,
+        Bottom => pane.camera.offset.y = f32::MIN,
+        Start => pane.camera.offset.x = f32::MAX,
+        End => pane.camera.offset.x = f32::MIN,
+        PageUp => pane.camera.offset.y += g.area.height() * n as f32,
+        PageDown => pane.camera.offset.y -= g.area.height() * n as f32,
+        Open => pane.camera = default(),
+        ZoomIn | ZoomOut => {
+            let factor = if motion == ZoomIn { 1.25_f32 } else { 0.8_f32 };
+            pane.apply(Control::Zoom(factor.powi(n.min(24) as i32)), g);
+        }
+        _ => return,
+    }
+    pane.camera.clamp(g);
+    pane.dirty = true;
+}
 impl Camera {
     fn factor(&self, g: Geometry) -> f32 {
         self.zoom.unwrap_or_else(|| {
@@ -227,6 +256,22 @@ impl PreviewPane {
                     Backdrop::White => Backdrop::Grid,
                 }
             }
+            Control::Prev | Control::Next
+                if self.data.as_ref().is_some_and(|d| d.format == "PDF") =>
+            {
+                let meta = self.data.as_ref()?;
+                let page = if matches!(control, Control::Prev) {
+                    meta.position.saturating_sub(1)
+                } else {
+                    meta.position + 1
+                };
+                if (1..=meta.total).contains(&page) {
+                    self.page = page;
+                    self.data = None;
+                    self.texture = None;
+                    self.camera.offset = Vec2::ZERO;
+                }
+            }
             Control::Prev => return self.data.as_ref()?.previous.clone(),
             Control::Next => return self.data.as_ref()?.next.clone(),
         }
@@ -237,7 +282,7 @@ impl PreviewPane {
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn pick_image() -> Option<String> {
     rfd::FileDialog::new()
-        .add_filter("Images", cormac_core::IMAGE_EXTENSIONS)
+        .add_filter("Images and PDFs", cormac_core::IMAGE_EXTENSIONS)
         .pick_file()
         .map(|p| p.to_string_lossy().into_owned())
 }
@@ -453,7 +498,12 @@ pub(super) fn update(
             && pane.failure.is_none()
             && pane.request.is_none()
         {
-            let request = v.request(&mut port, Command::Image(id));
+            let command = if pane.page > 1 {
+                Command::PdfPage(id, pane.page)
+            } else {
+                Command::Image(id)
+            };
+            let request = v.request(&mut port, command);
             if request != 0 {
                 pane.request = Some(request)
             } else {

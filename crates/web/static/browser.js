@@ -30,6 +30,14 @@ export function browsers(workspace, openBrowser) {
     return {
         api: {
             browserLayout: layout,
+            browserMotion(id, action) {
+                const page = pages.get(id);
+                if (!page) return;
+                if (action === "address") {
+                    page.field.focus();
+                    page.field.select();
+                } else if (["reload","back","forward"].includes(action)) page[action].click();
+            },
             browserEvent: () => events.shift(),
             browserAddress: (id, url, error) => pages.get(id)?.submit(url, error),
         },
@@ -124,6 +132,13 @@ class Page {
         for (const name of ["keydown","keyup","wheel","pointerdown","pointerup"]) {
             root.addEventListener(name, e => e.stopPropagation());
         }
+        root.addEventListener("keydown", e => {
+            if (this.vim && e.ctrlKey && e.code === "Semicolon" && !e.metaKey && !e.altKey) {
+                e.stopImmediatePropagation();
+                e.preventDefault();
+                if (!e.repeat) this.emit("vim");
+            }
+        }, true);
         installInput(this);
         this.resize = new ResizeObserver(() => this.measure());
         this.resize.observe(this.stage);
@@ -133,7 +148,9 @@ class Page {
         if (!this.active && !this.root.hidden) this.emit("activate");
     }
 
-    place({url, bounds, active, light}) {
+    place({url, bounds, active, light, vim, normal}) {
+        this.vim = vim;
+        if (normal && bounds) document.querySelector("canvas").focus();
         const focus = active && !this.active;
         this.active = active;
         this.root.classList.toggle("light", light);

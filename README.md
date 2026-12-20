@@ -116,11 +116,13 @@ Run `./scripts/build-web.sh` and then `cargo run --locked -- --web` to print a p
 | Action | Keys or gesture |
 | --- | --- |
 | Open a project, switch to a tab | ⌥⌘N, ⌘1 through ⌘0 |
-| Edit a project’s name, color or position | Click the selected tab |
+| Edit a project’s name, color or position | Click the selected tab or drag a tab to reorder |
+| Open recent folders | ⌘R outside Files and browser panes |
+| Find project files | ⌘P |
 | Insert a card after the current card, append at the end | ⌘N, ⇧⌘N |
 | Open the picker with an ACP profile selected | ⇧⌘C |
 | Browse the project folder | ⌥⌘F |
-| Choose an image | ⌘O |
+| Choose an image or PDF | ⌘O on Mac |
 | Open a web browser | ⌘T |
 | Move between cards or projects | ⌘[ and ⌘], add ⇧ for projects |
 | Move a card | ⌃⌘← or ⌃⌘→ |
@@ -141,13 +143,38 @@ Splitting any pane creates a new shell in the project folder. Closing one branch
 
 Terminals use your normal interactive shell and configuration. Git commands work as usual. Drag to select and use ⌘C or ⌘V. Hold Shift to select through a mouse-aware program. Use **Terminal history** in the palette to view output from the previous clean quit. A relaunched shell starts fresh.
 
-## Files, images and web pages
+## Settings and navigation
 
-Choose **File browser**, **Image preview** or **Web browser** in **+ Card**. You can also drop a folder, picture or HTML file from Finder onto the workspace. A drop uses the first item and reuses a matching pane under the pointer. The current folder, image path and last page URL are restored when you relaunch Cormac.
+Open **Settings** with ⌘, or the gear button. Tab and Shift-Tab switch sections. Use ↑ and ↓ to select rows and Return to activate one. Use − and + to adjust numbers and 0 to reset them. The host saves changes for all connected clients.
+
+- **General** controls new terminal width, Quick Terminal height, close confirmations and Vim keys. Drag the horizontal handle above Quick Terminal to resize it. **Recent folders** remembers up to eight folders. Choosing one switches to an open project or reopens its folder. Clearing the list leaves your tabs intact.
+- **Appearance** includes Dark, Light and four themes from Swift Cormac. Select a color to enter a six- or eight-digit hex value. Clear it to inherit the fallback. The Mac app imports and exports Cormac v1 JSON themes. Rust applies the workspace, panel, text, accent, status and terminal colors, ANSI palette and card radius. Other color and number entries survive export.
+- **Terminal** adjusts the font size, cursor shape and blinking for existing and new terminals.
+- **Shortcuts** records combinations with Command, Option or Control. Escape cancels. Delete restores the selected default. The command palette and shortcut overview show your current keys. Browser and system shortcuts may take precedence.
+- **Agents** manages ACP launch commands.
+
+With **Vim keys** enabled, press Control and the semicolon key or click the footer mode button on a non-terminal pane. Press i to return to Insert. Normal mode and selections stay local to each viewer. A terminal always receives its normal keyboard input.
+
+| Pane | Normal mode |
+| --- | --- |
+| Files | j/k move, h goes up, l or Return opens, v extends a selection, y copies paths, / filters, r reloads |
+| Images and PDFs | h/j/k/l pan, + and − zoom, Return fits the page |
+| Agent | j/k scroll, Return returns to the composer |
+| Web | H/L go back and forward, r reloads, o focuses the address bar. Use the footer if an embedded page captures keys. |
+
+Use a numeric prefix to repeat movement. In Files, images and agent transcripts, gg and G jump to the beginning and end, u and d move by pages, and H and L switch cards.
+
+## Files, images, PDFs and web pages
+
+Choose **File browser**, **Image or PDF preview** or **Web browser** in **+ Card**. You can also drop a folder, picture, PDF or HTML file from Finder onto the workspace. A drop uses the first item and reuses a matching pane under the pointer. The current folder, image path and last page URL are restored when you relaunch Cormac.
+
+**Find project files** (⌘P) matches names and relative paths, ignoring case. Return opens a matching folder, previews an image or PDF, or selects another file in its containing folder. The Mac checks up to 100,000 directory entries and returns up to 100 matches. It skips symbolic links and directories named `.git`, `target`, `node_modules`, `.build` or `.venv`.
 
 **Files** opens at the project root. Use the breadcrumb trail or back and forward buttons, double-click a folder, or move up with ⌘↑. Type to filter, press Escape to clear and click a column heading to sort. The eye button shows hidden files. ⌘R refreshes the listing, which is limited to 20,000 entries. Shift-click selects a range and ⌘-click toggles individual items. ⌘C copies paths and ⇧⌘R reveals items in Finder. **Terminal here** opens a shell in the displayed folder.
 
-Double-click or press Return to open a picture or HTML file beside Files. Other files open in their default macOS applications. Press Space on a picture to reuse the next image pane if it’s empty or showing the same folder. Return opens a separate card for comparisons.
+Double-click or press Return to open a picture, PDF or HTML file beside Files. Other files open in their default macOS applications. Press Space on a picture to reuse the next image pane if it’s empty or showing the same folder. Return opens a separate card for comparisons.
+
+**PDF preview** renders one page at a time on the Mac. Use ← and → or the footer buttons to change pages. Each viewer has an independent page and zoom. Previews use up to 2560 pixels on the longest edge and support unprotected PDFs up to 128 MiB.
 
 **Image preview** supports PNG, JPEG, GIF, WebP, TIFF, BMP, HEIC, HEIF, AVIF, ICO, ICNS and SVG. Raster support depends on macOS ImageIO. It displays the first frame and uses a preview up to 4096 pixels on the longest edge. File limits are 128 MiB for raster images and 8 MiB for SVG. SVG previews do not load external files.
 

@@ -68,8 +68,8 @@ impl Canvas<'_, '_, '_> {
             Control::Zoom(f) if f > 1. => (Some(Icon::Plus), "", "Zoom in|+"),
             Control::Zoom(_) => (Some(Icon::Minus), "", "Zoom out|-"),
             Control::Background => (Some(Icon::Grid), "", "Cycle transparency background|G"),
-            Control::Prev => (Some(Icon::ChevronLeft), "", "Previous image|←"),
-            Control::Next => (Some(Icon::ChevronRight), "", "Next image|→"),
+            Control::Prev => (Some(Icon::ChevronLeft), "", "Previous image or page|←"),
+            Control::Next => (Some(Icon::ChevronRight), "", "Next image or page|→"),
         };
         let fg = if !enabled {
             Tok::TextDisabled
@@ -229,7 +229,7 @@ impl Canvas<'_, '_, '_> {
             self.button(
                 rect(right, bottom + 4., 24., 22.),
                 Control::Next,
-                meta.next.is_some(),
+                meta.next.is_some() || (meta.format == "PDF" && meta.position < meta.total),
                 false,
             );
             let count = format!("{} / {}", meta.position, meta.total);
@@ -248,7 +248,7 @@ impl Canvas<'_, '_, '_> {
             self.button(
                 rect(right, bottom + 4., 24., 22.),
                 Control::Prev,
-                meta.previous.is_some(),
+                meta.previous.is_some() || (meta.format == "PDF" && meta.position > 1),
                 false,
             );
         }

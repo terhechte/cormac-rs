@@ -43,6 +43,7 @@ use cormac_core::browser_address as resolve;
 
 enum Event {
     Activate(Id),
+    ToggleVim(Id),
     Button(Id, isize),
     Shortcut(KeyCode, Mods),
     Failure(Id, String),
@@ -64,6 +65,8 @@ struct Route {
     window: isize,
     active: Option<Id>,
     editing: bool,
+    vim: bool,
+    shortcuts: std::rc::Rc<Vec<String>>,
     // AppKit window coordinates, measured after placing each native view.
     visible: Vec<(Id, NSRect)>,
 }
@@ -544,6 +547,8 @@ impl Drop for Page {
 
 #[derive(Default)]
 struct Browsers {
+    bindings: std::collections::BTreeMap<String, String>,
+    shortcuts: std::rc::Rc<Vec<String>>,
     pages: HashMap<Id, Page>,
     monitor: Option<Retained<AnyObject>>,
 }
@@ -559,10 +564,44 @@ impl Drop for Browsers {
     }
 }
 
+pub(super) fn navigate(id: Id, motion: vim::Motion, _count: usize) {
+    use vim::Motion::*;
+    match motion {
+        Back => enqueue(Event::Button(id, BACK)),
+        Forward => enqueue(Event::Button(id, FORWARD)),
+        Reload => enqueue(Event::Button(id, RELOAD)),
+        Open => focus_address(),
+        _ => {}
+    }
+}
 fn shortcut(code: u16) -> Option<KeyCode> {
     use KeyCode::*;
     Some(match code {
         0 => KeyA,
+        11 => KeyB,
+        14 => KeyE,
+        5 => KeyG,
+        4 => KeyH,
+        34 => KeyI,
+        38 => KeyJ,
+        37 => KeyL,
+        46 => KeyM,
+        35 => KeyP,
+        15 => KeyR,
+        1 => KeyS,
+        32 => KeyU,
+        9 => KeyV,
+        7 => KeyX,
+        16 => KeyY,
+        6 => KeyZ,
+        41 => Semicolon,
+        24 => Equal,
+        27 => Minus,
+        42 => Backslash,
+        39 => Quote,
+        36 => Enter,
+        125 => ArrowDown,
+        126 => ArrowUp,
         8 => KeyC,
         13 => KeyW,
         2 => KeyD,
@@ -625,6 +664,12 @@ fn monitor(event: &NSEvent) -> bool {
     let shift = mods.contains(Mods::Shift);
     let ctrl = mods.contains(Mods::Control);
     let alt = mods.contains(Mods::Option);
+    if code == 41 && ctrl && !cmd && !alt && ROUTE.with_borrow(|r| r.vim) {
+        if !event.isARepeat() {
+            enqueue(Event::ToggleVim(id));
+        }
+        return true;
+    }
     if code == 53 && !cmd && !ctrl && !alt && ROUTE.with_borrow(|r| r.editing) {
         enqueue(Event::Button(id, REVERT_ADDRESS));
         return true;
@@ -668,17 +713,18 @@ fn monitor(event: &NSEvent) -> bool {
             enqueue(Event::Button(id, if code == 123 { BACK } else { FORWARD }));
             return true;
         }
-        if !cmd || !ctrl {
-            return false;
-        }
     }
-    if key == KeyCode::Space && !ctrl
-        || key == KeyCode::Tab && !alt
-        || key == KeyCode::KeyC && !shift
-    {
+    if !cmd && !ctrl && !alt {
         return false;
     }
-    if cmd || (ctrl && key == KeyCode::Space) || (alt && key == KeyCode::Tab) {
+    let Some(chord) = preferences::chord(key, cmd, ctrl, shift, alt) else {
+        return false;
+    };
+    if ROUTE.with_borrow(|r| r.shortcuts.contains(&chord))
+        || chord
+            .strip_prefix('⌘')
+            .is_some_and(|s| s.parse::<u8>().is_ok())
+    {
         if !event.isARepeat() {
             enqueue(Event::Shortcut(key, mods))
         }
@@ -696,6 +742,7 @@ fn events(
     let events = EVENTS.with_borrow_mut(std::mem::take);
     for e in events {
         match e {
+            Event::ToggleVim(id) if id == v.active() && v.overlay.is_none() => vim::toggle(&mut v),
             Event::Activate(id) if v.overlay.is_none() && v.active() != id => {
                 v.select(id);
                 let project = v.project;
@@ -761,6 +808,23 @@ fn layout(
     let mut titles = HashMap::new();
     let focus_requested = ADDRESS.take();
     let ws = &v.state.workspace;
+    // Let WebKit handle every key that isn't an active Cormac shortcut.
+    if browsers.shortcuts.is_empty() || browsers.bindings != ws.settings.preferences.bindings {
+        browsers
+            .bindings
+            .clone_from(&ws.settings.preferences.bindings);
+        let mut keys = menus::catalog(&v)
+            .into_iter()
+            .map(|(name, default, _)| preferences::binding(&v, name, default).to_owned())
+            .collect::<Vec<_>>();
+        for (primary, alias) in [("⌥⌘F", "⇧⌘F"), ("⌘?", "⌘/")] {
+            if keys.iter().any(|k| k == primary) {
+                keys.push(alias.into())
+            }
+        }
+        browsers.shortcuts = std::rc::Rc::new(keys);
+    }
+    route.shortcuts = browsers.shortcuts.clone();
     browsers.pages.retain(|id, _| {
         matches!(
             ws.pane(*id).and_then(|p| p.content.as_ref()),
@@ -796,7 +860,8 @@ fn layout(
             route
                 .visible
                 .push((p.id, parent.convertRect_toView(bounds, None)));
-            if active == p.id {
+            if active == p.id && !vim::active(&v) {
+                route.vim = ws.settings.preferences.vim;
                 route.active = Some(p.id);
                 if focus_requested
                     || (before != route.active && model.is_empty() && page.observed.is_empty())
