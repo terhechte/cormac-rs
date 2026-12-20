@@ -1,0 +1,294 @@
+use cormac_core::*;
+use futures_util::{SinkExt, StreamExt};
+use hyperui::terminal::{ShellEngine, ShellRequest};
+use std::time::Duration;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+    time::{sleep, timeout},
+};
+use tokio_tungstenite::{
+    connect_async,
+    tungstenite::{Message, client::IntoClientRequest},
+};
+
+async fn get(address: &str, host: &str, path: &str) -> String {
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    let request = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut text = String::new();
+    stream.read_to_string(&mut text).await.unwrap();
+    text
+}
+
+#[tokio::test]
+async fn private_web_client_shares_a_live_session_and_can_be_revoked() {
+    timeout(Duration::from_secs(18), async {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let (_host, mut local) = cormac_host::start(dir.into(), dir.into(), false).unwrap();
+        local.set_web_assets(dir.into());
+        assert!(!local.running());
+        assert!(local.link().is_err());
+        std::fs::write(dir.join("cormac.js"), "// stub").unwrap();
+        std::fs::write(dir.join("cormac_bg.wasm"), "stub").unwrap();
+        let link = local.link().unwrap();
+        assert_eq!(local.link().unwrap(), link);
+        assert!(local.running());
+        let (origin, key) = link.split_once("/#").unwrap();
+        let address = origin.strip_prefix("http://").unwrap();
+        assert!(address.starts_with("127.0.0.1:"));
+        let page = get(address, address, "/").await;
+        assert!(page.contains("200 OK") && page.contains("id=\"cormac\""));
+        assert!(!page.contains(key));
+        assert!(page.contains("frame-ancestors 'none'"));
+        assert!(
+            get(address, address, "/cormac_bg.wasm")
+                .await
+                .contains("application/wasm")
+        );
+        assert!(
+            get(address, address, "/workspace.json")
+                .await
+                .contains("404 Not Found")
+        );
+        assert!(
+            get(address, "example.invalid", "/")
+                .await
+                .contains("403 Forbidden")
+        );
+        let ws = format!("ws://{address}/v1/ws");
+        let request = |site: &str| {
+            let mut r = ws.as_str().into_client_request().unwrap();
+            r.headers_mut().insert("origin", site.parse().unwrap());
+            r
+        };
+        assert!(connect_async(&ws).await.is_err());
+        assert!(
+            connect_async(request("https://example.invalid"))
+                .await
+                .is_err()
+        );
+        let mut bad = connect_async(request(origin)).await.unwrap().0;
+        bad.send(Message::Text("invalid".into())).await.unwrap();
+        assert!(bad.next().await.unwrap().unwrap().is_close());
+
+        for (path, mime) in [
+            ("/browser.js", "text/javascript"),
+            ("/browser.css", "text/css"),
+        ] {
+            let resource = get(address, address, path).await;
+            assert!(resource.contains(mime) && !resource.contains(key));
+            assert!(resource.contains("style-src 'self'"));
+        }
+        let browser_ws = format!("ws://{address}/v1/browser/3");
+        assert!(connect_async(&browser_ws).await.is_err());
+        let mut req = browser_ws.into_client_request().unwrap();
+        req.headers_mut().insert("origin", origin.parse().unwrap());
+        let mut bad = connect_async(req.clone()).await.unwrap().0;
+        bad.send(Message::Text("invalid".into())).await.unwrap();
+        assert!(bad.next().await.unwrap().unwrap().is_close());
+        // A terminal ID cannot start a browser, even with a valid token.
+        let mut wrong_pane = connect_async(req).await.unwrap().0;
+        wrong_pane.send(Message::Text(key.into())).await.unwrap();
+        assert!(!matches!(
+            wrong_pane.next().await,
+            Some(Ok(Message::Text(_) | Message::Binary(_)))
+        ));
+
+        // Produce output before the first authenticated browser connects.
+        let mut shell = loop {
+            if let Some(shell) = local.shell(3) {
+                break shell;
+            }
+            sleep(Duration::from_millis(10)).await;
+        };
+        shell
+            .send(ShellRequest::Input(b"printf 'REPLAY%s' OK\r".to_vec()))
+            .unwrap();
+        let mut out = Vec::new();
+        while !out.windows(8).any(|s| s == b"REPLAYOK") {
+            if let Some(bytes) = shell.try_read().unwrap() {
+                out.extend(bytes)
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+        let mut client = connect_async(request(origin)).await.unwrap().0;
+        client.send(Message::Text(key.into())).await.unwrap();
+        assert!(
+            client
+                .next()
+                .await
+                .unwrap()
+                .unwrap()
+                .into_text()
+                .unwrap()
+                .contains("Snapshot")
+        );
+        let replay = client.next().await.unwrap().unwrap();
+        let frame = TerminalFrame::decode(&replay.into_data()).unwrap();
+        assert_eq!(frame.pane, 3);
+        assert!(
+            matches!(frame.op,TerminalOp::Output(data) if data.windows(8).any(|s|s==b"REPLAYOK"))
+        );
+
+        let req = Request {
+            version: VERSION,
+            id: 1,
+            command: Command::Change {
+                revision: 1,
+                edit: Edit::Open {
+                    project: 1,
+                    after: None,
+                    content: PaneContent::Files(dir.display().to_string()),
+                },
+            },
+        };
+        client
+            .send(Message::Text(serde_json::to_string(&req).unwrap().into()))
+            .await
+            .unwrap();
+        let mut announced = false;
+        loop {
+            if let Message::Text(t) = client.next().await.unwrap().unwrap() {
+                let packet: serde_json::Value = serde_json::from_str(&t).unwrap();
+                if let Some(s) = packet.get("Snapshot") {
+                    let s: Snapshot = serde_json::from_value(s[1].clone()).unwrap();
+                    announced = s.workspace.revision == 2;
+                }
+                if packet.get("Reply").is_some() {
+                    assert!(announced && packet["Reply"]["focus"].is_number());
+                    break;
+                }
+            }
+        }
+        assert_eq!(
+            local.snapshot().unwrap().workspace.projects[0].cards.len(),
+            2
+        );
+        local.stop();
+        assert!(!local.running());
+        while let Some(Ok(message)) = client.next().await {
+            if message.is_close() {
+                break;
+            }
+        }
+        assert!(TcpStream::connect(address).await.is_err());
+        assert_ne!(local.link().unwrap().split_once("/#").unwrap().1, key);
+        local.stop();
+    })
+    .await
+    .expect("web integration timed out");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "requires a local Chrome or Chromium installation"]
+async fn host_browser_streams_a_frame_and_accepts_input() {
+    timeout(Duration::from_secs(30), exercise_host_browser())
+        .await
+        .expect("host browser timed out");
+}
+
+#[cfg(unix)]
+async fn exercise_host_browser() {
+    use axum::{Router, response::Html, routing::get};
+    use serde_json::json;
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    std::fs::write(dir.join("cormac.js"), "").unwrap();
+    std::fs::write(dir.join("cormac_bg.wasm"), "").unwrap();
+    let (_host, mut local) = cormac_host::start(dir.into(), dir.into(), false).unwrap();
+    local.set_web_assets(dir.into());
+    let link = local.link().unwrap();
+    let (origin, key) = link.split_once("/#").unwrap();
+    let address = origin.strip_prefix("http://").unwrap();
+    let mut req = format!("ws://{address}/v1/browser/5")
+        .into_client_request()
+        .unwrap();
+    req.headers_mut().insert("origin", origin.parse().unwrap());
+    local
+        .send(Request {
+            version: VERSION,
+            id: 1,
+            command: Command::Change {
+                revision: 1,
+                edit: Edit::Open {
+                    project: 1,
+                    after: None,
+                    content: PaneContent::Browser(String::new()),
+                },
+            },
+        })
+        .unwrap();
+    let pane = loop {
+        if let Some(reply) = local.reply() {
+            break reply.focus.unwrap();
+        }
+        sleep(Duration::from_millis(10)).await;
+    };
+    assert_eq!(pane, 5);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let page = Router::new().route("/",get(||async {
+            ([("x-frame-options","DENY")], Html(r#"<title>Host</title>
+            <input style="position:fixed;inset:0;width:300px;height:80px"
+              oninput="location.hash=this.value"><script>onload=()=>location.hash="ready"</script>"#))
+        }));
+    let server = tokio::spawn(axum::serve(listener, page).into_future());
+    let mut ws = connect_async(req).await.unwrap().0;
+    ws.send(Message::Text(key.into())).await.unwrap();
+    for action in [
+        json!({"type":"resize","width":640,"height":480}),
+        json!({"type":"navigate","url":url}),
+    ] {
+        ws.send(Message::Text(action.to_string().into()))
+            .await
+            .unwrap();
+    }
+    let mut frame = false;
+    let mut loaded = false;
+    while !(frame && loaded) {
+        match ws.next().await.unwrap().unwrap() {
+            Message::Binary(b) => {
+                frame = b.starts_with(&[0xff, 0xd8]);
+            }
+            Message::Text(s) => {
+                let page: serde_json::Value = serde_json::from_str(&s).unwrap();
+                assert!(page["error"].is_null(), "{page}");
+                loaded = page["url"] == format!("{url}#ready");
+            }
+            _ => panic!("browser disconnected"),
+        }
+    }
+    for event in ["down", "up"] {
+        let action = json!({
+            "type":"pointer", "event":event, "x":55, "y":32, "button":"left",
+            "buttons":if event=="down"{1}else{0}, "clicks":1,"modifiers":0,"dx":0,"dy":0
+        });
+        ws.send(Message::Text(action.to_string().into()))
+            .await
+            .unwrap();
+    }
+    let action = json!({
+        "type":"key","down":true,"key":"a","code":"KeyA","vk":65,"modifiers":0,"repeat":false
+    });
+    ws.send(Message::Text(action.to_string().into()))
+        .await
+        .unwrap();
+    loop {
+        if let Message::Text(s) = ws.next().await.unwrap().unwrap() {
+            let page: serde_json::Value = serde_json::from_str(&s).unwrap();
+            if page["url"] == format!("{url}#a") {
+                break;
+            }
+        }
+    }
+    local.stop();
+    while let Some(Ok(msg)) = ws.next().await {
+        if msg.is_close() {
+            break;
+        }
+    }
+    server.abort();
+}

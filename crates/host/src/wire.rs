@@ -1,4 +1,4 @@
-//! Testable WebSocket adapter. Production native startup never binds a socket.
+//! The browser and bearer-token adapters share the same authenticated session.
 use super::*;
 use axum::{
     Router,
@@ -70,13 +70,22 @@ async fn send(socket: &mut WebSocket, p: Packet<'_>) -> bool {
         Ok(Ok(()))
     )
 }
-async fn peer(mut socket: WebSocket, mut service: Service, client: String) {
-    let mut frames = service.frames.subscribe();
+pub(super) async fn peer(mut socket: WebSocket, mut service: Service, client: String) {
+    let (replay, mut frames) = service.frames.subscribe();
     let mut input = HashMap::<Id, u64>::new();
     let state = service.states.borrow_and_update().clone();
     if !send(&mut socket, Packet::Snapshot(VERSION, &state)).await {
         return;
     }
+    for frame in replay {
+        if state.workspace.parent(frame.pane).is_some() && !binary(&mut socket, &frame).await {
+            return;
+        }
+    }
+    drop(state);
+    // A slow image decode or search must not hold up PTY traffic.
+    let mut replies: tokio::task::JoinSet<Result<Reply, oneshot::error::RecvError>> =
+        tokio::task::JoinSet::new();
     loop {
         tokio::select! {
             changed=service.states.changed()=>{
@@ -86,22 +95,37 @@ async fn peer(mut socket: WebSocket, mut service: Service, client: String) {
             }
             frame=frames.recv()=>{
                 let Ok(frame)=frame else{break};
-                if !matches!(tokio::time::timeout(Duration::from_secs(3),socket.send(Message::Binary(frame.encode().into()))).await,Ok(Ok(()))){break}
+                if !binary(&mut socket,&frame).await{break}
+            }
+            reply=replies.join_next(),if !replies.is_empty()=>{
+                let Some(Ok(Ok(reply)))=reply else {break};
+                // An edit can complete in the same tick as its snapshot. The
+                // client can only focus a pane it already knows about.
+                if reply.focus.is_some() && service.states.has_changed().unwrap_or(false){
+                    let state=service.states.borrow_and_update().clone();
+                    if !send(&mut socket,Packet::Snapshot(VERSION,&state)).await{break}
+                }
+                if !send(&mut socket,Packet::Reply(&reply)).await{break}
             }
             msg=socket.recv()=>match msg{
                 Some(Ok(Message::Text(text)))=>{
                     let Ok(req)=serde_json::from_str::<Request>(&text) else{break};
+                    if replies.len()>=128 {break}
                     let (tx,rx)=oneshot::channel();
                     if service.tx.send(Signal::Call(client.clone(),req,tx)).is_err(){break}
-                    let Ok(reply)=rx.await else{break};
-                    if !send(&mut socket,Packet::Reply(&reply)).await{break}
+                    replies.spawn(rx);
                 }
                 Some(Ok(Message::Binary(bytes)))=>{
-                    let Some((id,seq,op))=terminal::Frame::request(&bytes)else{break};
-                    let next=input.entry(id).or_insert(1);
-                    if *next!=seq{break}
+                    let Some(frame)=TerminalFrame::decode(&bytes)else{break};
+                    let next=input.entry(frame.pane).or_insert(1);
+                    if *next!=frame.sequence{break}
+                    let op=match frame.op{
+                        TerminalOp::Input(data)=>ShellRequest::Input(data),
+                        TerminalOp::Resize(w,h)=>ShellRequest::Resize((w.clamp(2,512),h.clamp(1,256)).into()),
+                        TerminalOp::Output(_)=>break,
+                    };
                     let (tx,rx)=oneshot::channel();
-                    if service.tx.send(Signal::Input(id,op,tx)).is_err()||rx.await!=Ok(true){break}
+                    if service.tx.send(Signal::Input(frame.pane,op,tx)).is_err()||rx.await!=Ok(true){break}
                     *next+=1;
                 }
                 Some(Ok(Message::Ping(_)|Message::Pong(_)))=>{}
@@ -109,4 +133,15 @@ async fn peer(mut socket: WebSocket, mut service: Service, client: String) {
             }
         }
     }
+}
+
+async fn binary(socket: &mut WebSocket, frame: &TerminalFrame) -> bool {
+    matches!(
+        tokio::time::timeout(
+            Duration::from_secs(3),
+            socket.send(Message::Binary(frame.encode().into()))
+        )
+        .await,
+        Ok(Ok(()))
+    )
 }

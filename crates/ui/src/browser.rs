@@ -39,45 +39,7 @@ impl Plugin for BrowserPlugin {
     }
 }
 
-fn resolve(input: &str) -> Result<Url, &'static str> {
-    let s = input.trim();
-    if s.is_empty() {
-        return Err("Enter a web address or a search.");
-    }
-    if s.starts_with('/') || s.starts_with("~/") {
-        let path = if let Some(part) = s.strip_prefix("~/") {
-            std::env::home_dir()
-                .ok_or("Home directory unavailable")?
-                .join(part)
-        } else {
-            s.into()
-        };
-        return Url::from_file_path(path).map_err(|_| "Invalid file path");
-    }
-    let authority = s.split(['/', '?', '#']).next().unwrap_or_default();
-    let host = authority.split(':').next().unwrap_or_default();
-    let local = host.eq_ignore_ascii_case("localhost")
-        || host.parse::<std::net::Ipv4Addr>().is_ok()
-        || authority.starts_with("[::1]");
-    let url = if s.contains("://") {
-        Url::parse(s)
-    } else if !authority.contains(char::is_whitespace) && (local || host.contains('.')) {
-        Url::parse(&format!("{}://{s}", if local { "http" } else { "https" }))
-    } else if s.contains(':') && !s.contains(char::is_whitespace) {
-        return Err("Use an HTTP, HTTPS or file URL.");
-    } else {
-        Url::parse_with_params("https://duckduckgo.com/", [("q", s)])
-    }
-    .map_err(|_| "Invalid address")?;
-    if !matches!(url.scheme(), "http" | "https" | "file")
-        || (url.scheme() == "file" && url.host_str().is_some())
-        || url.password().is_some()
-        || !url.username().is_empty()
-    {
-        return Err("Use an HTTP, HTTPS or local file URL without credentials.");
-    }
-    Ok(url)
-}
+use cormac_core::browser_address as resolve;
 
 enum Event {
     Activate(Id),

@@ -13,6 +13,8 @@ serde.workspace = true
 tokio = { version = "1", features = ["full"] }
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
+getrandom = "0.4"
+tower-http = { version = "0.6", features = ["fs"] }
 
 resvg = { version = "0.47", default-features = false, features = ["text", "system-fonts", "raster-images"] }
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -20,7 +22,10 @@ objc2-core-foundation = "0.3.2"
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGBitmapContext", "CGContext", "CGImage", "CGColorSpace"] }
 objc2-image-io = "0.3.2"
 
-[dev-dependencies]
+[target.'cfg(unix)'.dependencies]
+command-fds = "0.3.3"
 tempfile = "3"
+
+[dev-dependencies]
 tokio-tungstenite = "0.29"
 futures-util = "0.3"

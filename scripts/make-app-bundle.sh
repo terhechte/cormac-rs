@@ -2,15 +2,28 @@
 set -eu
 cd "$(dirname "$0")/.."
 if command -v rustup >/dev/null 2>&1; then
-    toolchain=$(rustup which cargo)
-    export PATH="${toolchain%/*}:$PATH"
+    # Keep rustup's environment for rust-lld and rust-objcopy on macOS.
+    export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
 fi
-profile=${1:-dev}
-case "$profile" in dev) folder=debug;; release) folder=release;; *) echo 'Usage: make-app-bundle.sh [dev|release]' >&2; exit 2;; esac
+usage() {
+    echo 'Usage: make-app-bundle.sh [dev|release] [--web]' >&2
+    exit 2
+}
+profile=dev
+case "${1:-}" in dev|release) profile=$1; shift;; esac
+case "$profile" in dev) folder=debug;; release) folder=release;; esac
+if [ "$#" -gt 0 ]; then
+    [ "$#" -eq 1 ] && [ "$1" = "--web" ] || usage
+    ./scripts/build-web.sh
+fi
 cargo build --locked --profile "$profile" -p Cormac
 out="Build/Cormac.app/Contents"
 mkdir -p "$out/MacOS" "$out/Resources"
 cp crates/history/NOTICE.md "$out/Resources/"
+if [ -f Build/Web/cormac_bg.wasm.gz ]; then
+    mkdir -p "$out/Resources/Web"
+    cp Build/Web/cormac.js Build/Web/cormac_bg.wasm Build/Web/cormac_bg.wasm.gz "$out/Resources/Web/"
+fi
 cp "${CARGO_TARGET_DIR:-target}/$folder/Cormac" "$out/MacOS/Cormac.next"
 mv "$out/MacOS/Cormac.next" "$out/MacOS/Cormac"
 cat > "$out/Info.plist" <<'PLIST'

@@ -525,7 +525,7 @@ impl Paint<'_, '_, '_> {
             });
             end -= 27.;
         }
-        if !cfg!(target_arch = "wasm32") {
+        {
             let area = rect(end - 23., y + 4., 23., 22.);
             let button = self.layer(area, Tok::Transparent, 4.);
             let hint = if b.selected.is_empty() {

@@ -23,7 +23,7 @@ pub fn commands(v: &View) -> Menu {
         ),
         #[cfg(not(target_arch = "wasm32"))]
         ("Open image…", "⌘O", PickImage),
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
         (
             "Web browser",
             "⌘T",
@@ -63,6 +63,13 @@ pub fn commands(v: &View) -> Menu {
         ),
         ("Settings", "⌘,", Show(Settings)),
         ("Shortcuts", "⌘?", Show(Help)),
+        #[cfg(target_os = "macos")]
+        ("Open Web Client", "", Web(macos::WebAction::Open)),
+        #[cfg(target_os = "macos")]
+        ("Copy Web Link", "", Web(macos::WebAction::Copy)),
+        #[cfg(target_os = "macos")]
+        ("Stop Web Access", "", Web(macos::WebAction::Stop)),
+        #[cfg(not(target_arch = "wasm32"))]
         ("Quit Cormac", "⌘Q", Quit),
     ];
     if matches!(v.overlay, Some(Help)) {
@@ -87,7 +94,7 @@ pub fn rows(v: &View) -> Menu {
             for (slot, (name, content)) in (settings.profiles.len() + 2..).zip([
                 ("File browser", PaneContent::Files(String::new())),
                 ("Image preview", PaneContent::Image(String::new())),
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
                 ("Web browser", PaneContent::Browser(String::new())),
             ]) {
                 add(
@@ -253,6 +260,15 @@ pub fn rows(v: &View) -> Menu {
                 add("Next page", "", Page(1))
             }
         }
+        Some(MacPath(purpose)) => add(
+            if matches!(purpose, PathUse::Attachment(_)) {
+                "Attach"
+            } else {
+                "Open"
+            },
+            "Return",
+            Commit,
+        ),
         Some(RenameProject | Profile) => add("Save", "Return", Commit),
         _ => {}
     }
@@ -267,6 +283,9 @@ pub fn heading(v: &View, o: &Overlay) -> String {
         Profile => "ACP executable and arguments",
         Overlay::Project => "Project",
         RenameProject => "Project name",
+        MacPath(PathUse::Project) => "Open folder on Mac",
+        MacPath(PathUse::Image(_)) => "Preview image on Mac",
+        MacPath(PathUse::Attachment(_)) => "Attach file from Mac",
         Center => "Agent Control Center",
         Options(_) => "Agent controls",
         Search => "Search sessions",
@@ -288,6 +307,14 @@ pub fn heading(v: &View, o: &Overlay) -> String {
     .into()
 }
 impl View {
+    fn attach(&mut self, id: Id, path: String) {
+        let files = self.attachments.entry(id).or_default();
+        if files.len() >= 8 {
+            self.error("Attach up to eight files per prompt".into())
+        } else if !files.contains(&path) {
+            files.push(path)
+        }
+    }
     pub fn search(&mut self, port: &mut Port, page: u32) {
         let mut f = Filter {
             page,
@@ -314,6 +341,12 @@ impl View {
         self.dirty = true;
         match action {
             Ignore | Resize(..) | Divide(..) | SelectText(..) => return,
+            #[cfg(target_os = "macos")]
+            Web(action) => {
+                if let Err(error) = macos::web_access(port, action) {
+                    self.error(error);
+                }
+            }
             NewAgent => {
                 if self.state.workspace.settings.profiles.is_empty() {
                     self.open(Profile)
@@ -351,14 +384,23 @@ impl View {
                     self.request(port, Command::Read(id));
                 }
             }
-            NewProject =>
-            {
+            NewProject => {
+                if cfg!(target_arch = "wasm32") {
+                    self.open(MacPath(PathUse::Project));
+                    return;
+                }
                 #[cfg(not(target_arch = "wasm32"))]
                 if let Some(path) = rfd::FileDialog::new().pick_folder() {
                     self.edit(port, Edit::Project(path.display().to_string()))
                 }
             }
             OpenPane(end, mut content) => {
+                if cfg!(target_arch = "wasm32")
+                    && matches!(&content,PaneContent::Image(path) if path.is_empty())
+                {
+                    self.open(MacPath(PathUse::Image(end)));
+                    return;
+                }
                 if let PaneContent::Files(path) = &mut content
                     && let Some(p) = self.current()
                 {
@@ -400,7 +442,20 @@ impl View {
                 self.request(port, cmd);
             }
             Commit => {
-                if matches!(self.overlay, Some(Profile)) {
+                if let Some(MacPath(purpose)) = self.overlay {
+                    let path = self.input.clone();
+                    if !path.starts_with('/') || path.contains('\0') {
+                        self.error("Enter the full path on your Mac, starting with /".into());
+                        return;
+                    }
+                    match purpose {
+                        PathUse::Project => self.edit(port, Edit::Project(path)),
+                        PathUse::Attachment(id) => self.attach(id, path),
+                        PathUse::Image(end) => {
+                            self.act(OpenPane(end, PaneContent::Image(path)), port, exit)
+                        }
+                    }
+                } else if matches!(self.overlay, Some(Profile)) {
                     let mut s = self.state.workspace.settings.clone();
                     s.profiles.push(self.input.trim().into());
                     self.edit(port, Edit::Settings(s))
@@ -457,19 +512,22 @@ impl View {
                 }
             }
             Attach(id) => {
+                if cfg!(target_arch = "wasm32") {
+                    self.open(MacPath(PathUse::Attachment(id)));
+                    return;
+                }
                 #[cfg(not(target_arch = "wasm32"))]
                 if let Some(file) = rfd::FileDialog::new().pick_file() {
-                    let files = self.attachments.entry(id).or_default();
-                    let path = file.display().to_string();
-                    if files.len() >= 8 {
-                        self.error("Attach up to eight files per prompt".into())
-                    } else if !files.contains(&path) {
-                        files.push(path)
-                    }
+                    self.attach(id, file.display().to_string());
                 }
-                let _ = id;
             }
             History(id) => {
+                if cfg!(target_arch = "wasm32") {
+                    self.detail = "Loading terminal history…".into();
+                    self.last_search = self.request(port, Command::History(id));
+                    self.open(Detail(None));
+                    return;
+                }
                 self.detail = port
                     .0
                     .history(id)

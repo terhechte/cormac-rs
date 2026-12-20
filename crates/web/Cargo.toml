@@ -6,3 +6,10 @@ edition = "2024"
 [dependencies]
 cormac-ui.workspace = true
 cormac-core.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+hyperui.workspace = true
+serde_json.workspace = true
+serde.workspace = true
+js-sys = "0.3"
+wasm-bindgen = "0.2"

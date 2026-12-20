@@ -4,7 +4,7 @@ Cormac keeps terminals, ACP agents, file browsers, image previews and web pages 
 
 ## Run
 
-Keep the two Rust checkouts adjacent as `Rust/Cormac` and `Rust/hyperUI`. Use the matching hyperUI changes in `crates/hui-acp` and `src/terminal`. The workspace uses the Bevy 0.20.1 patches in hyperUI’s `third_party`. Swift Cormac and its profile are independent.
+Keep the two Rust checkouts adjacent as `Rust/Cormac` and `Rust/hyperUI`. Use the matching hyperUI changes in `crates/hui-acp`, `crates/hui-design` and `src/terminal`. The workspace uses the Bevy 0.20.1 patches in hyperUI’s `third_party`. Swift Cormac and its profile are independent.
 
 With the macOS command line tools and a current stable Rust toolchain installed, run these from this directory.
 
@@ -15,6 +15,65 @@ export PATH="$HOME/.cargo/bin:$PATH"
 ```
 
 The script builds an ad-hoc signed development app. Pass `release` for an optimized build. You can also use `cargo run --locked -- /path/to/project`. The optional folder seeds a new profile and defaults to your home directory. Subsequent launches restore the saved workspace. Use the **+** beside the project tabs to open another folder.
+
+## Web access
+
+The Mac runs the workspace and its processes. You can connect to that same workspace in a desktop browser with WebGPU enabled. Web access is off by default.
+
+### Build and connect
+
+Install the WebAssembly target and the version of the wasm-bindgen CLI that matches `Cargo.lock`. The build script checks the version.
+
+```sh
+export PATH="$HOME/.cargo/bin:$PATH"
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130 --locked
+./scripts/make-app-bundle.sh dev --web
+/usr/bin/open Build/Cormac.app
+```
+
+The build flag `--web` refreshes and bundles the browser client. Use `release --web` for an optimized Mac app. Without the flag the script reuses any existing `Build/Web` output. Rebuild both parts after changing shared code.
+
+1. In the Mac app, choose **Workspace → Open Web Client** to start the local server and launch your default browser. **Copy Web Link** also starts the server and puts the private link on your clipboard. Both actions are available from **⌘K**.
+2. **Treat the link as a password.** Anyone who can reach the listener with this link can run commands as your Mac user, access files, search history and control agents. Keep it out of shared logs and screenshots. The page removes the key from the address bar and keeps it in memory for reconnects. After a reload, reopen the original link or paste it into the connection form.
+3. Choose **Workspace → Stop Web Access** or click **Web on · Stop** in the Mac footer to disconnect browsers and revoke the link. Starting again creates a fresh link. Hiding the Mac window or closing a browser tab keeps the server and workspace running. Quitting Cormac stops both.
+
+### Connect from another computer
+
+The server listens only on `127.0.0.1`. If you already have SSH access to the Mac, use **Copy Web Link**, then run a tunnel on the other computer. Replace both instances of `8765` with the port in your link and replace `user@your-mac` with your SSH destination.
+
+```sh
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8765:127.0.0.1:8765 user@your-mac
+```
+
+Leave SSH running and open the original private link in the other computer’s browser. Keep the exact `127.0.0.1` address and port because the server checks the host and browser origin. Stop web access on the Mac when finished. Do not publish the HTTP listener on a network.
+
+### Browser behavior
+
+Workspace changes are shared. Each client controls its own view. Typing in a terminal can change the grid size for other viewers. After an interruption the browser reconnects and receives a fresh snapshot plus up to 256 KiB of recent output per running terminal. Programs that redraw the entire screen may need a refresh. The client never automatically repeats a command, prompt, approval or keystroke after a disconnect. Check the workspace before retrying.
+
+File browsing, image previews, agent attachments and project paths refer to the Mac. Enter absolute Mac paths where a native file picker would normally appear. The web client cannot upload files to the workspace or open files in Mac apps. Use the on-screen controls if the browser reserves a shortcut.
+
+### Browser panes on the web
+
+Choose **+ Card → Web browser**. Type an address, a search or a development URL such as `localhost:3000`. Use the selector beside the address bar to choose where to run the page.
+
+| Mode | Where the page runs | When to use it |
+| --- | --- | --- |
+| **Embed** | A sandboxed iframe on the viewing device | Sites that permit embedding or a server running on the viewing device |
+| **Host** | A temporary Chromium process on the computer running Cormac | Development servers on that computer, searches and sites that block embedding |
+
+Loopback addresses and DuckDuckGo searches default to **Host**. Other addresses default to **Embed**. Selecting a mode overrides that choice for the pane until you reload Cormac’s web client. If a site refuses to load in an iframe, click **Try Host**. The external arrow always opens a new tab on the viewing device.
+
+**Host** requires Chrome, Chromium or Microsoft Edge installed on the Mac. Set `CORMAC_CHROMIUM` to an absolute executable path before launching Cormac to use another compatible installation. Each Host pane gets a fresh profile separate from native WebKit and your personal browser. Up to four Host sessions can run at once across clients. Opening the minimap or changing projects pauses frame delivery and retains the page. Switching to Embed, closing the pane, disconnecting or stopping web access ends that session and discards its temporary profile.
+
+The host streams JPEG frames and accepts pointer, scroll, keyboard and text paste events. Use **Shift+Escape** to move keyboard focus out of the stream. Audio, file transfers and browser dialogs are unsupported. Both modes accept HTTP and HTTPS. Serve local HTML from a development server to access it from the web client.
+
+Addresses entered in the toolbar update the shared workspace. The Host toolbar tracks page navigation within the session. Cross-origin iframe navigation is private to the iframe, so Embed history and the address bar track addresses submitted through Cormac. Do not rely on an embedded address bar to verify the identity of a page.
+
+### Development
+
+Run `./scripts/build-web.sh` and then `cargo run --locked -- --web` to print a private link on startup. Use `--web-port 8765` in place of `--web` for a fixed port. Run only one instance per profile. The CLI uses `Build/Web` and the app uses its bundled resources. Set `CORMAC_WEB_DIR` only to a trusted directory containing the matching `cormac.js`, `cormac_bg.wasm` and optional gzip copy.
 
 ## Work in a project
 
@@ -63,7 +122,7 @@ Double-click or press Return to open a picture or HTML file beside Files. Other 
 | Zoom around a point | Pinch or ⌘-scroll, + and − zoom from center |
 | Pan, cycle transparency backgrounds, reload | Drag, G, R |
 
-**Web browser** uses a native WebKit view. Press ⌘L to enter a web address, a local development address such as `localhost:3000`, or a DuckDuckGo search. Use ⌘← and ⌘→ to navigate, and ⌘R to reload or stop. The arrow button opens a web page in your default browser. A local HTML document has access to its own file. Use a local development server when it needs nearby stylesheets, scripts or images. Page history is kept while the card is open. The saved URL may contain query parameters, so treat the workspace file as private.
+**Web browser** uses a native WebKit view in the Mac app. The web client provides [Embed and Host modes](#browser-panes-on-the-web). Press ⌘L to enter a web address, a local development address such as `localhost:3000`, or a DuckDuckGo search. Use ⌘← and ⌘→ to navigate, and ⌘R to reload or stop. The arrow button opens a web page in your default browser. A local HTML document has access to its own file. Use a local development server when it needs nearby stylesheets, scripts or images. Page history is kept while the card is open. The saved URL may contain query parameters, so treat the workspace file as private.
 
 ## ACP
 
@@ -94,11 +153,13 @@ Set `CORMAC_PROFILE` to a separate directory for testing. Set `CORMAC_NO_INDEX=1
 
 - `cormac-core` defines the workspace tree, edits, commands, replies, snapshots and client interface.
 - `cormac-host` owns the Tokio runtime, processes, persistence and history workers. The Mac client uses in-process channels. Folder listings and decoded previews are returned on demand to the requesting client and excluded from workspace snapshots and the replay cache. Only the host opens PTYs and starts agents.
-- `cormac-ui` runs the common hyperUI workspace with TerminalPlugin and ConversationPlugin. Each client owns its focus, overlays and scrolling. Files and image rendering are shared with the WASM build. Embedded WebKit is Mac-only.
+- `cormac-ui` runs the common hyperUI workspace with TerminalPlugin and ConversationPlugin. Each client owns its focus, overlays and scrolling. Files and image rendering are shared with the WASM build. The macOS browser plugin positions WebKit. The WebAssembly plugin sends the same pane rectangles and visibility changes to the DOM.
 - `cormac-history` contains the provider readers, conversation archive and index.
-- `cormac-web` links the same workspace to a read-only fixture with a terminal bridge and an agent transcript.
+- `cormac-web` runs the same hyperUI workspace through WebGPU. A WebSocket carries versioned JSON commands, replies and snapshots alongside binary terminal input, resize and output packets.
 
-The native app opens no listening port. The Axum adapter at `Service::router` is for trusted loopback tests. It checks a bearer token and rejects browser origins. The test peer uses `/v1/ws`, versioned JSON commands and snapshots, and binary terminal frames. Optional `X-Cormac-Client` identifies a retrying peer. The host retains the last 256 control outcomes across peers. A lagging terminal subscriber disconnects. Reconnecting fetches the latest workspace snapshot. Terminal byte replay, a live browser client, asset serving, remote authentication and encrypted connectivity are future work. Do not expose this test router to a network.
+`Service::serve_web` starts the opt-in Axum listener. It serves only the bootstrap and build artifacts. The browser sends the random key from the link fragment as its first WebSocket message. The host checks it before sending workspace data. Dropping the server closes the listener and active connections. A separate `Service::router` adapter for trusted loopback integrations uses a bearer token, rejects browser origins and accepts an optional `X-Cormac-Client` for command deduplication. Both adapters share the session handler at `/v1/ws`.
+
+The authenticated `/v1/browser/{pane}` socket carries browser input and frames separately from workspace traffic. The host checks that the ID still belongs to a browser pane. `crates/host/src/remote.rs` defines the typed session interface. `remote/chromium.rs` operates on asynchronous byte streams, and `remote/unix.rs` owns browser discovery, private pipes and cleanup. The Unix launcher includes Linux executable paths. Linux is untested. A Windows launcher can supply equivalent streams and a process guard, or a different engine can consume the same session interface. Native Linux and Windows browser views would need their own UI plugins.
 
 The `panes` example uses a temporary profile and keyboard input to render a sample directory and SVG. Run `cargo run --example panes -- /absolute/path/to/output` on macOS to capture `preview.png`.
 
@@ -107,9 +168,11 @@ The integration suite uses Python 3 for a local ACP fixture, Git with a disposab
 ```sh
 cargo fmt -p Cormac -p cormac-core -p cormac-host -p cormac-ui -p cormac-history -p cormac-web -- --check
 cargo test --locked --workspace
+# Optional end-to-end rendering and input test with a local Chromium installation
+cargo test --locked -p cormac-host --test web host_browser -- --ignored
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --manifest-path ../hyperUI/Cargo.toml -p hui-acp
 cargo test --locked --manifest-path ../hyperUI/Cargo.toml -p hyperui --features agent,terminal --lib terminal
 rustup target add wasm32-unknown-unknown
-cargo build --locked -p cormac-web --target wasm32-unknown-unknown
+./scripts/build-web.sh
 ```

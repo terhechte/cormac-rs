@@ -1,7 +1,9 @@
 //! Single owner of the running workspace. Both transports use the same dispatcher.
 mod agents;
 mod media;
+mod remote;
 mod terminal;
+mod web;
 mod wire;
 use agents::Worker;
 use cormac_core::*;
@@ -18,7 +20,8 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tokio::sync::{broadcast, mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch};
+pub use web::WebServer;
 
 type Shells = Arc<Mutex<HashMap<Id, NetworkShell>>>;
 type Saved = Arc<Mutex<BTreeMap<Id, String>>>;
@@ -34,9 +37,11 @@ enum Signal {
 pub struct Service {
     tx: mpsc::UnboundedSender<Signal>,
     states: watch::Receiver<Arc<Snapshot>>,
-    frames: broadcast::Sender<terminal::Frame>,
+    frames: terminal::Streams,
 }
 pub struct Local {
+    web: Option<WebServer>,
+    web_assets: Option<PathBuf>,
     service: Service,
     shells: Shells,
     saved: Saved,
@@ -45,6 +50,9 @@ pub struct Local {
 }
 impl Client for Local {
     type Shell = NetworkShell;
+    fn web_access(&mut self) -> Option<&mut dyn WebAccess> {
+        Some(self)
+    }
     fn snapshot(&mut self) -> Option<Snapshot> {
         if self.first || self.service.states.has_changed().unwrap_or(false) {
             self.first = false;
@@ -165,10 +173,12 @@ pub fn start(dir: PathBuf, root: PathBuf, scan: bool) -> Result<(Host, Local), S
     };
     let (state_tx, states) = watch::channel(Arc::new(initial.clone()));
     let (tx, rx) = mpsc::unbounded_channel();
-    let (frames, _) = broadcast::channel(256);
+    let frames = terminal::Streams::new();
     let service = Service { tx, states, frames };
     let shells = Shells::default();
     let local = Local {
+        web: None,
+        web_assets: None,
         service: service.clone(),
         shells: shells.clone(),
         saved: saved.clone(),
@@ -433,6 +443,18 @@ impl Actor {
                     });
                 let _ = reply.send(response);
             });
+            return;
+        }
+        if let Command::History(id) = req.command {
+            result.transcript = Some(
+                self.saved
+                    .lock()
+                    .unwrap()
+                    .get(&id)
+                    .cloned()
+                    .unwrap_or_else(|| "No output saved from the previous session.".into()),
+            );
+            let _ = reply.send(result);
             return;
         }
         if matches!(req.command, Command::Search(_) | Command::Transcript(_)) {

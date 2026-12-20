@@ -222,6 +222,21 @@ pub fn layout(mut commands: Commands, old: Query<Entity, With<Chrome>>, mut view
     }
     let mut bottom = h - 32.;
     let project = v.current().cloned();
+    let status_width = 330.;
+    #[cfg(target_os = "macos")]
+    let status_width = if v.web_enabled {
+        c.z = 4;
+        c.button(
+            rect(w - 281., h - 29., 115., 23.),
+            "Web on · Stop",
+            Web(macos::WebAction::Stop),
+            true,
+        );
+        c.z = 0;
+        status_width + 120.
+    } else {
+        status_width
+    };
     if let Some(p) = &project {
         if v.quick
             && let Some(id) = p.quick
@@ -344,7 +359,7 @@ pub fn layout(mut commands: Commands, old: Query<Entity, With<Chrome>>, mut view
             }
         }
         c.label(
-            rect(15., h - 32., w - 300., 28.),
+            rect(15., h - 32., w - status_width - 20., 28.),
             &p.root,
             Tok::Text2,
             12.,
@@ -376,7 +391,7 @@ pub fn layout(mut commands: Commands, old: Query<Entity, With<Chrome>>, mut view
     }
     c.z = 4;
     c.label(
-        rect(w - 320., h - 32., 152., 28.),
+        rect(w - status_width, h - 32., 152., 28.),
         &v.state.indexing,
         Tok::Text3,
         11.,
@@ -461,7 +476,7 @@ fn pane(c: &mut Canvas, v: &mut View, tree: &Tree, r: Rect, path: &mut Vec<bool>
                 );
                 content.min.y += 32.;
             } else if let Some(PaneContent::Browser(_)) = &p.content {
-                let label = if cfg!(target_os = "macos") {
+                let label = if cfg!(any(target_os = "macos", target_arch = "wasm32")) {
                     "Web browser"
                 } else {
                     "Open this browser pane in Cormac on your Mac"
@@ -534,7 +549,7 @@ fn overlay(c: &mut Canvas, v: &mut View, o: &Overlay) {
         minimap::draw(c, v, *scope, *pending);
         return;
     }
-    let field = matches!(o, Palette | Search | Profile | RenameProject);
+    let field = matches!(o, Palette | Search | Profile | RenameProject | MacPath(_));
     let detail = matches!(o, Detail(_));
     let width = (w - 48.).min(if detail || matches!(o, Search) {
         780.
@@ -572,6 +587,8 @@ fn overlay(c: &mut Canvas, v: &mut View, o: &Overlay) {
         let text = if v.input.is_empty() {
             if matches!(o, Search) {
                 "Search messages    project:   agent:   since:YYYY-MM-DD".into()
+            } else if matches!(o, MacPath(_)) {
+                "Absolute path on the Mac".into()
             } else {
                 "Type here…".into()
             }

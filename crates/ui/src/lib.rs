@@ -1,6 +1,9 @@
 //! Shared hyperUI workspace. The host owns shells, agents, file listings and image decoding.
 #[cfg(target_os = "macos")]
 mod browser;
+#[cfg(target_arch = "wasm32")]
+#[path = "browser/web.rs"]
+mod browser;
 mod documents;
 mod draw;
 mod files;
@@ -21,8 +24,8 @@ use bevy::{
     winit::{UpdateMode, WinitSettings},
 };
 use cormac_core::{
-    Agent, Axis, Card, Chat, Client, Command, Edit, Filter, Hit, Id, Line, PAGE, PaneContent,
-    Project, Reply, Request, Snapshot, Tree, VERSION,
+    Agent, Axis, Card, Client, Command, Edit, Filter, Hit, Id, PAGE, PaneContent, Project, Reply,
+    Request, Snapshot, Tree, VERSION,
 };
 use hyperui::{
     HyperUiPlugin,
@@ -30,15 +33,17 @@ use hyperui::{
     conversation::{AgentPanel, Conversation, ConversationPlugin, PromptRequest},
     design::{self, Bg, HoverBg, Theme, Tok},
     terminal::{
-        NetworkShell, ShellBridge, Terminal, TerminalFocus, TerminalGrid, TerminalPlugin,
-        TerminalRenderConfig, TerminalSizing,
+        NetworkShell, Terminal, TerminalFocus, TerminalGrid, TerminalPlugin, TerminalRenderConfig,
+        TerminalSizing,
     },
 };
-use std::{collections::HashMap, sync::Mutex, time::Duration};
+use std::{collections::HashMap, time::Duration};
 
 #[derive(Default, Resource)]
 struct View {
     state: Snapshot,
+    #[cfg(target_os = "macos")]
+    web_enabled: bool,
     project: Id,
     pane: Id,
     quick: bool,
@@ -68,6 +73,8 @@ struct View {
     restore: bool,
     titles: HashMap<Id, String>,
     page_titles: HashMap<Id, String>,
+    #[cfg(target_arch = "wasm32")]
+    paste: Option<(Id, bevy::clipboard::ClipboardRead)>,
     files: files::State,
     images: images::Gallery,
 }
@@ -86,6 +93,7 @@ enum Overlay {
     Profile,
     Project,
     RenameProject,
+    MacPath(PathUse),
     Confirm(Edit),
     Center,
     Options(Id),
@@ -94,10 +102,18 @@ enum Overlay {
     Permission(Id, Id),
     Card(Id),
 }
+#[derive(Clone, Copy, Debug)]
+enum PathUse {
+    Project,
+    Image(bool),
+    Attachment(Id),
+}
 #[derive(Clone, Debug)]
 enum Action {
     Show(Overlay),
     NewAgent,
+    #[cfg(target_os = "macos")]
+    Web(macos::WebAction),
     OpenPane(bool, PaneContent),
     #[cfg(not(target_arch = "wasm32"))]
     PickImage,
@@ -199,6 +215,10 @@ impl View {
     }
     fn close(&mut self) {
         self.search_delay = None;
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.paste = None;
+        }
         self.overlay = None;
         self.input.clear();
         self.dirty = true;
@@ -291,7 +311,7 @@ pub fn workspace_app(client: impl Client<Shell = NetworkShell>) -> App {
         .add_systems(Last, shutdown);
     #[cfg(target_os = "macos")]
     app.add_systems(PreUpdate, macos::menu.before(receive));
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
     app.add_plugins(browser::BrowserPlugin);
     files::install(&mut app);
     app
@@ -331,6 +351,14 @@ fn receive(
     time: Res<Time>,
 ) {
     let v = &mut *view;
+    #[cfg(target_os = "macos")]
+    {
+        let enabled = port.0.web_access().is_some_and(|access| access.running());
+        if v.web_enabled != enabled {
+            v.web_enabled = enabled;
+            v.dirty = true;
+        }
+    }
     if let Some(delay) = &mut v.search_delay {
         *delay -= time.delta_secs();
         if *delay <= 0. {
@@ -491,6 +519,8 @@ fn sync_panels(
             } else if let Some(shell) = port.0.shell(id)
                 && let Ok(term) = Terminal::new(shell)
             {
+                #[cfg(target_arch = "wasm32")]
+                let term = term.as_mirror();
                 commands.spawn((base, term));
             }
         }
@@ -614,61 +644,4 @@ fn shutdown(mut exit: MessageReader<AppExit>, panels: Query<(&Panel, &Terminal)>
             port.0.save_output(p.0, t.dump());
         }
     }
-}
-
-struct Preview {
-    snapshot: Option<Snapshot>,
-    bridges: Mutex<Vec<ShellBridge>>,
-}
-impl Client for Preview {
-    type Shell = NetworkShell;
-    fn snapshot(&mut self) -> Option<Snapshot> {
-        self.snapshot.take()
-    }
-    fn send(&mut self, _: Request) -> Result<(), String> {
-        Err("Preview is read-only".into())
-    }
-    fn reply(&mut self) -> Option<Reply> {
-        None
-    }
-    fn shell(&mut self, _: Id) -> Option<NetworkShell> {
-        let (shell, bridge) = NetworkShell::channel();
-        bridge
-            .output
-            .try_send(Ok(b"Shared terminal view\r\n".to_vec()))
-            .ok()?;
-        self.bridges.lock().unwrap().push(bridge);
-        Some(shell)
-    }
-}
-pub fn preview() {
-    let mut s = Snapshot::default();
-    s.workspace.edit(Edit::Project("/Preview".into())).unwrap();
-    let id = s
-        .workspace
-        .edit(Edit::Card {
-            project: 1,
-            after: None,
-            agent: Some(Agent {
-                launch: "Agent".into(),
-                session: None,
-                model: String::new(),
-            }),
-        })
-        .unwrap()
-        .unwrap();
-    s.chats.insert(
-        id,
-        Chat {
-            lines: vec![Line {
-                label: "Agent".into(),
-                text: "Connected to preview".into(),
-            }],
-            ..default()
-        },
-    );
-    run(Preview {
-        snapshot: Some(s),
-        bridges: Mutex::new(vec![]),
-    })
 }

@@ -25,6 +25,11 @@ bevy_pbr = { path = "../hyperUI/third_party/bevy_pbr-0.20.1" }
 bevy_text = { path = "../hyperUI/third_party/bevy_text-0.20.1" }
 bevy_ui = { path = "../hyperUI/third_party/bevy_ui-0.20.1" }
 
+[profile.web]
+inherits = "release"
+opt-level = "s"
+strip = "debuginfo"
+
 [profile.dev]
 debug = 0
 

@@ -8,7 +8,7 @@ pub fn copy(s: String) {
         let _ = cb.set_text(s);
     }
     #[cfg(target_arch = "wasm32")]
-    let _ = s;
+    let _ = bevy::clipboard::Clipboard::default().set_text(s);
 }
 pub(super) fn paste() -> String {
     #[cfg(not(target_arch = "wasm32"))]
@@ -108,7 +108,7 @@ pub(super) fn shortcut(
         KeyK => Show(Palette),
         KeyF if alt => OpenPane(false, PaneContent::Files(String::new())),
         KeyF => Show(Search),
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
         KeyT => OpenPane(false, PaneContent::Browser(String::new())),
         #[cfg(not(target_arch = "wasm32"))]
         KeyO => PickImage,
@@ -151,6 +151,32 @@ pub fn keys(
 ) {
     use KeyCode::*;
     let v = &mut *view;
+    #[cfg(target_arch = "wasm32")]
+    if let Some((id, mut read)) = v.paste.take()
+        && id == v.active()
+    {
+        match read.poll_result() {
+            None => v.paste = Some((id, read)),
+            Some(Err(_)) => {
+                v.error("Clipboard unavailable. Allow clipboard access in this browser.".into())
+            }
+            Some(Ok(text)) => {
+                if let Some(o) = &v.overlay {
+                    if matches!(o, Palette | Search | RenameProject | Profile | MacPath(_)) {
+                        v.input.push_str(&text);
+                        v.dirty = true;
+                        if matches!(o, Search) {
+                            v.search_delay = Some(0.12)
+                        }
+                    }
+                } else if let Some((_, term)) = terms.iter().find(|(p, _)| p.0 == id) {
+                    term.paste(&text)
+                } else {
+                    v.files.paste(id, &text)
+                }
+            }
+        }
+    }
     for (e, mods) in design::keyboard::key_presses(events.read(), &keys) {
         let cmd = mods.command();
         let ctrl = mods.control();
@@ -158,6 +184,18 @@ pub fn keys(
         let alt = mods.alt();
         let k = e.key_code;
         let mut action = None;
+        #[cfg(target_arch = "wasm32")]
+        if (cmd || ctrl && shift)
+            && k == KeyV
+            && (v.overlay.is_some() || !v.state.chats.contains_key(&v.active()))
+        {
+            v.paste = Some((
+                v.active(),
+                bevy::clipboard::Clipboard::default().fetch_text(),
+            ));
+            v.restore = true;
+            continue;
+        }
         if cmd && k == KeyQ {
             action = Some(Quit)
         } else if let Some(o) = v.overlay.clone() {
@@ -196,7 +234,7 @@ pub fn keys(
                     action = rows.get(v.choice).map(|r| r.2.clone())
                 } else if matches!(o, Picker(_)) && digit(k).is_some() {
                     action = rows.get(digit(k).unwrap()).map(|r| r.2.clone())
-                } else if matches!(o, Palette | Search | RenameProject | Profile) {
+                } else if matches!(o, Palette | Search | RenameProject | Profile | MacPath(_)) {
                     if k == Backspace {
                         v.input.pop();
                     } else if cmd && k == KeyV {
@@ -426,6 +464,22 @@ pub fn pointer(
 
 #[cfg(test)]
 mod tests {
+    struct TestClient;
+    impl Client for TestClient {
+        type Shell = NetworkShell;
+        fn snapshot(&mut self) -> Option<Snapshot> {
+            None
+        }
+        fn send(&mut self, _: Request) -> Result<(), String> {
+            Ok(())
+        }
+        fn reply(&mut self) -> Option<Reply> {
+            None
+        }
+        fn shell(&mut self, _: Id) -> Option<NetworkShell> {
+            None
+        }
+    }
     use super::*;
     use bevy::input::{ButtonState, keyboard::Key};
     use hyperui::terminal::ShellRequest;
@@ -497,10 +551,7 @@ mod tests {
         v.select(first);
         let mut app = App::new();
         app.insert_resource(v)
-            .insert_resource(Port(Box::new(Preview {
-                snapshot: None,
-                bridges: Mutex::new(vec![]),
-            })))
+            .insert_resource(Port(Box::new(TestClient)))
             .init_resource::<InputFocus>()
             .init_resource::<ButtonInput<KeyCode>>()
             .add_message::<KeyboardInput>()

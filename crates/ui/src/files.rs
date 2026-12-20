@@ -70,6 +70,15 @@ struct Browser {
     hits: Vec<(Rect, Target)>,
 }
 
+#[cfg(target_arch = "wasm32")]
+impl State {
+    pub(super) fn paste(&mut self, id: Id, text: &str) {
+        if let Some(b) = self.0.get_mut(&id) {
+            b.filter(text)
+        }
+    }
+}
+
 pub(super) fn install(app: &mut App) {
     app.add_systems(
         PreUpdate,

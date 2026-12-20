@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<link rel="icon" href="data:,">
+<title>Cormac</title>
+<style>
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body,#workspace{margin:0;width:100%;height:100%;overflow:hidden}
+body{background:#161619;color:#f6f6f8;font:14px -apple-system,BlinkMacSystemFont,system-ui,sans-serif}
+canvas{display:block;width:100%;height:100%;outline:none}
+main{position:absolute;inset:0;display:grid;place-items:center;background:radial-gradient(ellipse at 50% 25%,#202634,#161619 65%)}
+article{width:min(380px,92vw);text-align:center}
+svg{display:block;margin:auto}
+h1{font-size:27px;letter-spacing:-.8px;margin:18px 0 8px}
+p{color:#b4b6bf;line-height:1.55;margin:6px 0 22px}
+form{display:flex;gap:8px}
+input,button{padding:10px 12px;border-radius:8px;font:inherit;color:inherit}
+input{background:#1f2025;border:1px solid #44454a;min-width:0;flex:1}
+button{background:#2469de;border:none;cursor:pointer;font-weight:600}
+input:focus-visible,button:focus-visible{outline:2px solid #79a7f9;outline-offset:2px}
+progress{accent-color:#478dff;width:158px;height:5px}
+</style>
+<link rel="stylesheet" href="/browser.css">
+<script type="module" src="/boot.js"></script>
+</head>
+<body>
+<div id="workspace" inert><canvas id="cormac" tabindex="0" aria-label="Cormac workspace"></canvas></div>
+<main id="cover">
+<article>
+<svg width="66" height="52" viewBox="0 0 66 52" fill="none" stroke-width="2.4" stroke-linecap="round">
+<rect x="2" y="12" width="32" height="28" rx="6" stroke="#38bc90"/>
+<rect x="32" y="12" width="32" height="28" rx="6" stroke="#9984f8"/>
+<rect x="13" y="4" width="40" height="44" rx="8" stroke="#589bff" fill="#192336"/>
+<path d="M24 19l7 7-7 7m11 0h8" stroke="#f4f6fb"/>
+</svg>
+<h1>Cormac</h1>
+<p id="status" role="status">Preparing your workspace…</p>
+<progress aria-label="Connecting"></progress>
+<form hidden>
+<input type="password" aria-label="Private link" placeholder="Private link from your Mac" autocomplete="off" spellcheck="false" required>
+<button>Connect</button>
+</form>
+</article>
+</main>
+</body></html>

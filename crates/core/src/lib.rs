@@ -1,6 +1,67 @@
 //! Serializable workspace and the protocol shared by native and web clients.
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
+use url::Url;
+
+/// Resolve address bar input consistently across native and embedded browsers.
+pub fn browser_address(input: &str) -> Result<Url, &'static str> {
+    let s = input.trim();
+    if s.is_empty() {
+        return Err("Enter a web address or a search.");
+    }
+    #[cfg(target_arch = "wasm32")]
+    if s.starts_with('/') || s.starts_with("~/") {
+        return Err("Serve local files over HTTP and open the server in Host mode.");
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if s.starts_with('/') || s.starts_with("~/") {
+        let path = if let Some(part) = s.strip_prefix("~/") {
+            std::env::home_dir()
+                .ok_or("Home directory unavailable")?
+                .join(part)
+        } else {
+            s.into()
+        };
+        return Url::from_file_path(path).map_err(|_| "Invalid file path");
+    }
+    let authority = s.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority.split(':').next().unwrap_or_default();
+    let local = host.eq_ignore_ascii_case("localhost")
+        || host.parse::<std::net::Ipv4Addr>().is_ok()
+        || authority.starts_with("[::1]");
+    let url = if s.contains("://") {
+        Url::parse(s)
+    } else if !authority.contains(char::is_whitespace) && (local || host.contains('.')) {
+        Url::parse(&format!("{}://{s}", if local { "http" } else { "https" }))
+    } else if s.contains(':') && !s.contains(char::is_whitespace) {
+        return Err("Use an HTTP, HTTPS or file URL.");
+    } else {
+        Url::parse_with_params("https://duckduckgo.com/", [("q", s)])
+    }
+    .map_err(|_| "Invalid address")?;
+    if !matches!(url.scheme(), "http" | "https" | "file")
+        || (url.scheme() == "file" && url.host_str().is_some())
+        || url.password().is_some()
+        || !url.username().is_empty()
+    {
+        return Err("Use an HTTP, HTTPS or local file URL without credentials.");
+    }
+    Ok(url)
+}
+
+/// Only canonical HTTP(S) addresses can cross the remote browser boundary.
+/// Never interpret a search, a path or a browser-internal URL as a navigation.
+pub fn web_address(input: &str) -> Option<Url> {
+    if input.len() > 16384 || !input.starts_with("https://") && !input.starts_with("http://") {
+        return None;
+    }
+    let url = Url::parse(input).ok()?;
+    (matches!(url.scheme(), "http" | "https")
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.as_str() == input)
+        .then_some(url)
+}
 
 pub type Id = u64;
 pub const VERSION: u32 = 1;
@@ -654,6 +715,7 @@ pub enum Command {
     Read(Id),
     Search(Filter),
     Transcript(String),
+    History(Id),
     Snapshot,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -726,9 +788,60 @@ pub enum TerminalOp {
     Output(Vec<u8>),
 }
 pub const PAGE: usize = 25;
-/// Native and fixture clients implement this interface without platform dependencies in core.
+/// Terminal packets are binary to keep keystrokes and output out of JSON.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TerminalFrame {
+    pub pane: Id,
+    pub sequence: u64,
+    pub op: TerminalOp,
+}
+impl TerminalFrame {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.push(match &self.op {
+            TerminalOp::Output(_) => 0,
+            TerminalOp::Input(_) => 1,
+            TerminalOp::Resize(..) => 2,
+        });
+        bytes.extend(self.pane.to_be_bytes());
+        bytes.extend(self.sequence.to_be_bytes());
+        match &self.op {
+            TerminalOp::Input(data) | TerminalOp::Output(data) => bytes.extend_from_slice(data),
+            TerminalOp::Resize(w, h) => {
+                bytes.extend(w.to_be_bytes());
+                bytes.extend(h.to_be_bytes());
+            }
+        }
+        bytes
+    }
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        let pane = u64::from_be_bytes(bytes.get(1..9)?.try_into().ok()?);
+        let sequence = u64::from_be_bytes(bytes.get(9..17)?.try_into().ok()?);
+        let data = &bytes[17..];
+        let op = match bytes[0] {
+            0 => TerminalOp::Output(data.to_vec()),
+            1 if data.len() <= 65536 => TerminalOp::Input(data.to_vec()),
+            2 if data.len() == 4 => TerminalOp::Resize(
+                u16::from_be_bytes([data[0], data[1]]),
+                u16::from_be_bytes([data[2], data[3]]),
+            ),
+            _ => return None,
+        };
+        Some(Self { pane, sequence, op })
+    }
+}
+/// Only native client implementations can control the listener. These are never wire commands.
+pub trait WebAccess: Send + Sync {
+    fn running(&self) -> bool;
+    fn link(&mut self) -> Result<String, String>;
+    fn stop(&mut self);
+}
+/// Native and remote clients implement this interface without platform dependencies in core.
 pub trait Client: Send + Sync + 'static {
     type Shell;
+    fn web_access(&mut self) -> Option<&mut dyn WebAccess> {
+        None
+    }
     fn snapshot(&mut self) -> Option<Snapshot>;
     fn send(&mut self, request: Request) -> Result<(), String>;
     fn reply(&mut self) -> Option<Reply>;
@@ -742,6 +855,48 @@ pub trait Client: Send + Sync + 'static {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_validated_web_urls_can_reach_a_host_browser() {
+        for input in [
+            "",
+            "file:///etc/hosts",
+            "javascript:void(0)",
+            "http://user:pass@localhost/",
+            "data:text/html,hi",
+            "chrome://settings",
+            "http://host/\nother",
+        ] {
+            assert!(web_address(input).is_none());
+        }
+        let url = browser_address("localhost:3000/demo?q=hello world").unwrap();
+        assert_eq!(web_address(url.as_str()), Some(url));
+    }
+
+    #[test]
+    fn terminal_frames_round_trip_and_reject_invalid_packets() {
+        let frame = |op| TerminalFrame {
+            pane: 0x1234,
+            sequence: u64::MAX,
+            op,
+        };
+        for op in [
+            TerminalOp::Input(vec![0xff; 65536]),
+            TerminalOp::Output(vec![0; 256 * 1024]),
+            TerminalOp::Resize(512, 38),
+        ] {
+            let packet = frame(op);
+            assert_eq!(TerminalFrame::decode(&packet.encode()), Some(packet));
+        }
+        let mut resize = frame(TerminalOp::Resize(80, 24)).encode();
+        for len in 0..resize.len() {
+            assert!(TerminalFrame::decode(&resize[..len]).is_none());
+        }
+        resize[0] = 3;
+        assert!(TerminalFrame::decode(&resize).is_none());
+        let oversized = frame(TerminalOp::Input(vec![0; 65537]));
+        assert!(TerminalFrame::decode(&oversized.encode()).is_none());
+    }
+
     #[test]
     fn documents_survive_navigation_and_splits() {
         let old: Pane = serde_json::from_str(r#"{"id":3,"agent":null}"#).unwrap();
