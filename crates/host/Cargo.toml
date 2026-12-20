@@ -11,6 +11,8 @@ url = "2"
 cormac-core.workspace = true
 cormac-history = { path = "../history" }
 hyperui.workspace = true
+# Keep in step with hyperUI's librio so checkpoints use its exact VT semantics.
+rio-vt = { git = "https://github.com/raphamorim/rio", rev = "1653514e5964a7c4fefacd7247fc152e84f40779", default-features = false }
 hui-acp = { path = "../../../hyperUI/crates/hui-acp" }
 serde_json.workspace = true
 serde.workspace = true

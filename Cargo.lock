@@ -2729,6 +2729,7 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-image-io",
  "resvg",
+ "rio-vt",
  "serde",
  "serde_json",
  "tempfile",

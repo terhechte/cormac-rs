@@ -2,6 +2,8 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use url::Url;
+mod sync;
+pub use sync::{Delta, WIRE_VERSION};
 
 /// Resolve address bar input consistently across native and embedded browsers.
 pub fn browser_address(input: &str) -> Result<Url, &'static str> {
@@ -786,6 +788,8 @@ pub enum TerminalOp {
     Input(Vec<u8>),
     Resize(u16, u16),
     Output(Vec<u8>),
+    /// Replace the emulator at the PTY's dimensions before applying live bytes.
+    Restore(u16, u16, Vec<u8>),
 }
 pub const PAGE: usize = 25;
 /// Terminal packets are binary to keep keystrokes and output out of JSON.
@@ -802,14 +806,18 @@ impl TerminalFrame {
             TerminalOp::Output(_) => 0,
             TerminalOp::Input(_) => 1,
             TerminalOp::Resize(..) => 2,
+            TerminalOp::Restore(..) => 3,
         });
         bytes.extend(self.pane.to_be_bytes());
         bytes.extend(self.sequence.to_be_bytes());
         match &self.op {
             TerminalOp::Input(data) | TerminalOp::Output(data) => bytes.extend_from_slice(data),
-            TerminalOp::Resize(w, h) => {
+            TerminalOp::Resize(w, h) | TerminalOp::Restore(w, h, _) => {
                 bytes.extend(w.to_be_bytes());
                 bytes.extend(h.to_be_bytes());
+                if let TerminalOp::Restore(_, _, data) = &self.op {
+                    bytes.extend_from_slice(data);
+                }
             }
         }
         bytes
@@ -820,6 +828,14 @@ impl TerminalFrame {
         let data = &bytes[17..];
         let op = match bytes[0] {
             0 => TerminalOp::Output(data.to_vec()),
+            3 if data.len() >= 4 => {
+                let w = u16::from_be_bytes([data[0], data[1]]);
+                let h = u16::from_be_bytes([data[2], data[3]]);
+                if !(2..=512).contains(&w) || !(1..=256).contains(&h) {
+                    return None;
+                }
+                TerminalOp::Restore(w, h, data[4..].to_vec())
+            }
             1 if data.len() <= 65536 => TerminalOp::Input(data.to_vec()),
             2 if data.len() == 4 => TerminalOp::Resize(
                 u16::from_be_bytes([data[0], data[1]]),
@@ -920,6 +936,7 @@ mod tests {
             TerminalOp::Input(vec![0xff; 65536]),
             TerminalOp::Output(vec![0; 256 * 1024]),
             TerminalOp::Resize(512, 38),
+            TerminalOp::Restore(80, 24, vec![0, 255, 42]),
         ] {
             let packet = frame(op);
             assert_eq!(TerminalFrame::decode(&packet.encode()), Some(packet));
@@ -928,7 +945,7 @@ mod tests {
         for len in 0..resize.len() {
             assert!(TerminalFrame::decode(&resize[..len]).is_none());
         }
-        resize[0] = 3;
+        resize[0] = 255;
         assert!(TerminalFrame::decode(&resize).is_none());
         let oversized = frame(TerminalOp::Input(vec![0; 65537]));
         assert!(TerminalFrame::decode(&oversized.encode()).is_none());

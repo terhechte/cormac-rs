@@ -1,5 +1,7 @@
 use cormac_core::{Id, TerminalFrame, TerminalOp};
-use hyperui::terminal::{NativeShell, NetworkShell, ShellBridge, ShellEngine, ShellRequest};
+use hyperui::terminal::{
+    GridSize, NativeShell, NetworkShell, ShellBridge, ShellEngine, ShellEvent, ShellRequest,
+};
 use std::{
     collections::{HashMap, VecDeque},
     io,
@@ -18,7 +20,7 @@ pub struct Terminal {
     streams: Streams,
     thread: Option<std::thread::JoinHandle<()>>,
     stop: Arc<AtomicBool>,
-    pub commands: mpsc::SyncSender<ShellRequest>,
+    pub commands: mpsc::SyncSender<Input>,
 }
 impl Drop for Terminal {
     fn drop(&mut self) {
@@ -26,58 +28,100 @@ impl Drop for Terminal {
         if let Some(handle) = self.thread.take() {
             let _ = handle.join();
         }
-        self.streams.tails.lock().unwrap().remove(&self.pane);
+        self.streams.screens.lock().unwrap().remove(&self.pane);
     }
 }
 
-const REPLAY_LIMIT: usize = 256 * 1024;
-#[derive(Default)]
-struct Tail {
-    sequence: u64,
-    bytes: VecDeque<u8>,
+mod screen;
+use screen::Screen;
+
+pub struct Input {
+    pub source: u64,
+    pub size: Option<GridSize>,
+    pub bytes: Vec<u8>,
 }
 
-/// Subscribing and capturing the tail share a lock with publication. A racing
-/// write belongs to either replay or live output, never both.
+type Screens = HashMap<Id, Arc<Mutex<Screen>>>;
 #[derive(Clone)]
 pub struct Streams {
-    live: broadcast::Sender<TerminalFrame>,
-    tails: Arc<Mutex<HashMap<Id, Tail>>>,
+    live: broadcast::Sender<Arc<TerminalFrame>>,
+    screens: Arc<Mutex<Screens>>,
 }
+
+pub struct Subscription {
+    live: broadcast::Receiver<Arc<TerminalFrame>>,
+    through: HashMap<Id, u64>,
+}
+impl Subscription {
+    pub async fn recv(&mut self) -> Result<Arc<TerminalFrame>, broadcast::error::RecvError> {
+        loop {
+            let frame = self.live.recv().await?;
+            // Subscription precedes capture. Skip writes already represented by
+            // this pane's checkpoint. A restarted PTY begins with a fresh Restore.
+            if let Some(seq) = self.through.get(&frame.pane) {
+                if !matches!(frame.op, TerminalOp::Restore(..)) && frame.sequence <= *seq {
+                    continue;
+                }
+                self.through.remove(&frame.pane);
+            }
+            return Ok(frame);
+        }
+    }
+}
+
 impl Streams {
     pub fn new() -> Self {
         Self {
             live: broadcast::channel(256).0,
-            tails: Default::default(),
+            screens: Default::default(),
         }
     }
-    fn publish(&self, id: Id, bytes: &[u8]) {
-        let mut all = self.tails.lock().unwrap();
-        let tail = all.entry(id).or_default();
-        tail.sequence += 1;
-        tail.bytes.extend(bytes);
-        let over = tail.bytes.len().saturating_sub(REPLAY_LIMIT);
-        tail.bytes.drain(..over);
+    fn register(&self, id: Id) -> Arc<Mutex<Screen>> {
+        let screen = Screen::new();
+        let mut screens = self.screens.lock().unwrap();
         if self.live.receiver_count() > 0 {
-            let _ = self.live.send(TerminalFrame {
+            let _ = self.live.send(Arc::new(screen.checkpoint(id)));
+        }
+        let screen = Arc::new(Mutex::new(screen));
+        screens.insert(id, screen.clone());
+        screen
+    }
+    fn publish(&self, id: Id, screen: &Mutex<Screen>, event: &ShellEvent) {
+        let mut screen = screen.lock().unwrap();
+        let sequence = screen.apply(event);
+        if self.live.receiver_count() > 0 {
+            let op = match event {
+                ShellEvent::Resize(s) => TerminalOp::Resize(s.width, s.height),
+                ShellEvent::Output(bytes) => TerminalOp::Output(bytes.clone()),
+                ShellEvent::Restore(..) => unreachable!(),
+            };
+            let _ = self.live.send(Arc::new(TerminalFrame {
                 pane: id,
-                sequence: tail.sequence,
-                op: TerminalOp::Output(bytes.to_vec()),
-            });
+                sequence,
+                op,
+            }));
         }
     }
-    pub fn subscribe(&self) -> (Vec<TerminalFrame>, broadcast::Receiver<TerminalFrame>) {
-        let all = self.tails.lock().unwrap();
-        let rx = self.live.subscribe();
-        let replay = all
-            .iter()
-            .map(|(&pane, tail)| TerminalFrame {
-                pane,
-                sequence: tail.sequence,
-                op: TerminalOp::Output(tail.bytes.iter().copied().collect()),
-            })
-            .collect();
-        (replay, rx)
+    pub async fn subscribe(&self) -> (Vec<TerminalFrame>, Subscription) {
+        let (screens, live) = {
+            let screens = self.screens.lock().unwrap();
+            (screens.clone(), self.live.subscribe())
+        };
+        // Serialization locks only one pane at a time, off the Tokio worker.
+        tokio::task::spawn_blocking(move || {
+            let mut through = HashMap::new();
+            let replay = screens
+                .into_iter()
+                .map(|(pane, screen)| {
+                    let frame = screen.lock().unwrap().checkpoint(pane);
+                    through.insert(pane, frame.sequence);
+                    frame
+                })
+                .collect();
+            (replay, Subscription { live, through })
+        })
+        .await
+        .expect("terminal checkpoint worker")
     }
 }
 pub fn spawn(
@@ -87,39 +131,61 @@ pub fn spawn(
     exit: impl FnOnce(String) + Send + 'static,
 ) -> io::Result<(Terminal, NetworkShell)> {
     let mut native = NativeShell::spawn_in(root)?;
-    let (ui, ShellBridge { requests, output }) = NetworkShell::channel();
-    let (commands, remote) = mpsc::sync_channel(64);
+    let (ui, ShellBridge { requests, output }) = NetworkShell::synchronized();
+    let (commands, remote) = mpsc::sync_channel::<Input>(64);
     let stop = Arc::new(AtomicBool::new(false));
     let cancelled = stop.clone();
     let streams = frames.clone();
     let thread = std::thread::Builder::new()
         .name(format!("terminal-{id}"))
         .spawn(move || {
+            let screen = frames.register(id);
             let mut pending = None;
             let mut queued = VecDeque::new();
             let mut local_size = None;
-            let mut active_size = None;
+            let mut active_size = Some((80, 24).into());
+            let mut owner = None;
             let mut end = None;
             while !cancelled.load(Ordering::Acquire) {
                 let mut active = false;
                 // Restore the Mac grid when typing switches back from the browser.
                 if queued.is_empty() {
                     if let Ok(request) = requests.try_recv() {
-                        if let ShellRequest::Resize(size) = request {
-                            local_size = Some(size)
+                        match request {
+                            ShellRequest::Resize(size) => {
+                                let size =
+                                    (size.width.clamp(2, 512), size.height.clamp(1, 256)).into();
+                                local_size = Some(size);
+                                if owner.is_none() {
+                                    queued.push_back(ShellRequest::Resize(size));
+                                }
+                            }
+                            ShellRequest::Input(_) => {
+                                owner = None;
+                                if let Some(size) = local_size {
+                                    queued.push_back(ShellRequest::Resize(size));
+                                }
+                                queued.push_back(request);
+                            }
                         }
-                        if let Some(size) = local_size
-                            && active_size != local_size
-                            && matches!(request, ShellRequest::Input(_))
+                    } else if let Ok(input) = remote.try_recv() {
+                        if !input.bytes.is_empty() {
+                            owner = Some(input.source);
+                        }
+                        if owner == Some(input.source)
+                            && let Some(size) = input.size
                         {
                             queued.push_back(ShellRequest::Resize(size));
                         }
-                        queued.push_back(request);
-                    } else if let Ok(request) = remote.try_recv() {
-                        queued.push_back(request);
+                        if !input.bytes.is_empty() {
+                            queued.push_back(ShellRequest::Input(input.bytes));
+                        }
                     }
                 }
-                if let Some(request) = queued.pop_front() {
+                // A geometry change cannot overtake already-read bytes in the UI queue.
+                if pending.is_none()
+                    && let Some(request) = queued.pop_front()
+                {
                     if let ShellRequest::Resize(size) = request
                         && active_size == Some(size)
                     {
@@ -137,7 +203,10 @@ pub fn spawn(
                         }
                         Ok(()) => {
                             if let ShellRequest::Resize(size) = retry {
-                                active_size = Some(size)
+                                active_size = Some(size);
+                                let event = ShellEvent::Resize(size);
+                                frames.publish(id, &screen, &event);
+                                pending = Some(Ok(event));
                             }
                             active = true;
                         }
@@ -165,8 +234,14 @@ pub fn spawn(
                                     }
                                 }
                             }
-                            frames.publish(id, &data);
-                            pending = Some(Ok(data));
+                            let event = ShellEvent::Output(data);
+                            frames.publish(id, &screen, &event);
+                            let replies = screen.lock().unwrap().take_replies();
+                            if !replies.is_empty() {
+                                // A device response is not a change of active typist.
+                                queued.push_back(ShellRequest::Input(replies));
+                            }
+                            pending = Some(Ok(event));
                         }
                         Ok(None) => {}
                         Err(e) => {
@@ -208,31 +283,32 @@ pub fn spawn(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn subscription_starts_immediately_after_bounded_replay() {
+    #[tokio::test]
+    async fn checkpoints_end_exactly_where_live_output_begins() {
         let streams = Streams::new();
-        streams.publish(7, b"discard");
-        streams.publish(7, &vec![42; REPLAY_LIMIT]);
-        let (replay, mut live) = streams.subscribe();
-        streams.publish(7, b"next");
-
-        assert_eq!(
-            replay,
-            vec![TerminalFrame {
-                pane: 7,
-                sequence: 2,
-                op: TerminalOp::Output(vec![42; REPLAY_LIMIT]),
-            }]
+        let screen = streams.register(7);
+        streams.publish(7, &screen, &ShellEvent::Output(b"before".to_vec()));
+        let (replay, mut live) = streams.subscribe().await;
+        streams.publish(7, &screen, &ShellEvent::Output(b"after".to_vec()));
+        assert!(
+            matches!(&replay[0].op,TerminalOp::Restore(80,24,b) if b.windows(6).any(|s|s==b"before"))
         );
-        assert_eq!(
-            live.try_recv().unwrap(),
-            TerminalFrame {
-                pane: 7,
-                sequence: 3,
-                op: TerminalOp::Output(b"next".to_vec()),
-            }
-        );
-        assert!(live.try_recv().is_err());
+        assert_eq!(live.recv().await.unwrap().sequence, 2);
+        for _ in 0..300 {
+            streams.publish(7, &screen, &ShellEvent::Output(b"x".to_vec()));
+        }
+        assert!(matches!(
+            live.recv().await,
+            Err(broadcast::error::RecvError::Lagged(_))
+        ));
+        let (latest, mut live) = streams.subscribe().await;
+        assert_eq!(latest[0].sequence, 302);
+        let fresh = streams.register(7);
+        streams.publish(7, &fresh, &ShellEvent::Output(b"restart".to_vec()));
+        assert!(matches!(
+            live.recv().await.unwrap().op,
+            TerminalOp::Restore(..)
+        ));
+        assert_eq!(live.recv().await.unwrap().sequence, 1);
     }
 }

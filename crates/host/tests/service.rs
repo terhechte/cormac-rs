@@ -235,7 +235,10 @@ async fn websocket_shares_state_and_recovers() {
         let mut ws = connect().await;
         let msg = ws.next().await.unwrap().unwrap();
         let v: serde_json::Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
-        let state: Snapshot = serde_json::from_value(v["Snapshot"][1].clone()).unwrap();
+        assert_eq!(v["Snapshot"][0], WIRE_VERSION);
+        let mut observed: Snapshot = serde_json::from_value(v["Snapshot"][1].clone()).unwrap();
+        let mut sequence = 0;
+        let state = &observed;
         assert_eq!(state.workspace.projects[0].name, "Renamed");
         assert_eq!(state.workspace.projects[0].panes().count(), 2);
         let agent = Agent {
@@ -271,8 +274,10 @@ async fn websocket_shares_state_and_recovers() {
         loop {
             if let Message::Text(t) = ws.next().await.unwrap().unwrap() {
                 let v: serde_json::Value = serde_json::from_str(&t).unwrap();
-                if let Some(view) = v.get("Snapshot") {
-                    let observed: Snapshot = serde_json::from_value(view[1].clone()).unwrap();
+                assert!(v.get("Snapshot").is_none());
+                if let Some(view) = v.get("Delta") {
+                    let delta: Delta = serde_json::from_value(view.clone()).unwrap();
+                    assert!(delta.apply(&mut sequence, &mut observed));
                     if observed
                         .chats
                         .get(&id)
@@ -601,4 +606,101 @@ fn document_cards_restore_without_shells() {
         }
         output.windows(7).any(|s| s == b"ARTOPEN").then_some(())
     });
+}
+
+#[tokio::test]
+async fn only_the_current_typist_drives_the_shared_pty_geometry() {
+    use hyperui::terminal::{NetworkShell, ShellEvent};
+    async fn resize(shell: &mut NetworkShell, expected: (u16, u16)) {
+        loop {
+            if let Some(ShellEvent::Resize(size)) = shell.try_event().unwrap() {
+                assert_eq!((size.width, size.height), expected);
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let dir = tempfile::tempdir().unwrap();
+        let (host, mut local) = start(dir.path().into(), dir.path().into(), false).unwrap();
+        let mut shell = wait(|| local.shell(3));
+        shell.send(ShellRequest::Resize((92, 35).into())).unwrap();
+        resize(&mut shell, (92, 35)).await;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/v1/ws", listener.local_addr().unwrap());
+        let router = host.service.router("fixture".into());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let connect = || async {
+            let mut r = url.as_str().into_client_request().unwrap();
+            r.headers_mut()
+                .insert("authorization", "Bearer fixture".parse().unwrap());
+            let mut ws = connect_async(r).await.unwrap().0;
+            assert!(ws.next().await.unwrap().unwrap().is_text());
+            let restored =
+                TerminalFrame::decode(&ws.next().await.unwrap().unwrap().into_data()).unwrap();
+            let TerminalOp::Restore(w, h, _) = restored.op else {
+                panic!("missing checkpoint")
+            };
+            (ws, (w, h))
+        };
+        let packet = |sequence, op| {
+            Message::Binary(
+                TerminalFrame {
+                    pane: 3,
+                    sequence,
+                    op,
+                }
+                .encode()
+                .into(),
+            )
+        };
+        let key = || TerminalOp::Input(b" ".to_vec());
+        let (mut first, initial) = connect().await;
+        assert_eq!(initial, (92, 35));
+        first
+            .send(packet(1, TerminalOp::Resize(63, 18)))
+            .await
+            .unwrap();
+        first.send(packet(2, key())).await.unwrap();
+        resize(&mut shell, (63, 18)).await;
+
+        let (mut second, initial) = connect().await;
+        assert_eq!(initial, (63, 18));
+        second
+            .send(packet(1, TerminalOp::Resize(70, 23)))
+            .await
+            .unwrap();
+        // Wait until this socket has processed the resize preference.
+        let req = Request {
+            version: VERSION,
+            id: 707,
+            command: Command::Snapshot,
+        };
+        second
+            .send(Message::Text(serde_json::to_string(&req).unwrap().into()))
+            .await
+            .unwrap();
+        loop {
+            if let Message::Text(t) = second.next().await.unwrap().unwrap()
+                && t.contains("Reply")
+            {
+                break;
+            }
+        }
+        first
+            .send(packet(3, TerminalOp::Resize(61, 19)))
+            .await
+            .unwrap();
+        resize(&mut shell, (61, 19)).await;
+        second.send(packet(2, key())).await.unwrap();
+        resize(&mut shell, (70, 23)).await;
+        first.send(packet(4, key())).await.unwrap();
+        resize(&mut shell, (61, 19)).await;
+        shell.send(ShellRequest::Input(b" ".to_vec())).unwrap();
+        resize(&mut shell, (92, 35)).await;
+        server.abort();
+    })
+    .await
+    .expect("PTY size handoff timed out");
 }

@@ -10,7 +10,7 @@ use agents::Worker;
 use cormac_core::*;
 use cormac_history::{Archive, Index};
 use hui_acp::session::Event;
-use hyperui::terminal::{NetworkShell, ShellRequest};
+use hyperui::terminal::NetworkShell;
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     fs,
@@ -31,7 +31,7 @@ enum Signal {
     Exit(Id, u64, String),
     Status(String),
     Call(String, Request, oneshot::Sender<Reply>),
-    Input(Id, ShellRequest, oneshot::Sender<bool>),
+    Input(Id, terminal::Input, oneshot::Sender<bool>),
     Quit,
 }
 #[derive(Clone)]

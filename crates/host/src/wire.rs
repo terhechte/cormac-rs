@@ -94,6 +94,7 @@ async fn upgrade(
 #[derive(Serialize)]
 enum Packet<'a> {
     Snapshot(u32, &'a Snapshot),
+    Delta(&'a Delta),
     Reply(&'a Reply),
 }
 async fn send(socket: &mut Socket, p: Packet<'_>) -> bool {
@@ -110,19 +111,44 @@ async fn send(socket: &mut Socket, p: Packet<'_>) -> bool {
         Ok(Ok(()))
     )
 }
+struct SyncState {
+    previous: Arc<Snapshot>,
+    sequence: u64,
+}
+impl SyncState {
+    async fn publish(&mut self, socket: &mut Socket, service: &mut Service) -> bool {
+        let next = service.states.borrow_and_update().clone();
+        if let Some(delta) = Delta::between(self.sequence, &self.previous, &next) {
+            if !send(socket, Packet::Delta(&delta)).await {
+                return false;
+            }
+            self.sequence += 1;
+        }
+        self.previous = next;
+        true
+    }
+}
+
 pub(super) async fn peer(mut socket: Socket, mut service: Service, client: String) {
-    let (replay, mut frames) = service.frames.subscribe();
+    let (replay, mut frames) = service.frames.subscribe().await;
+    // Distinct per connection even when two browsers share a command ID.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let source = NEXT.fetch_add(1, Ordering::Relaxed);
+    let mut sizes = HashMap::new();
     let mut input = HashMap::<Id, u64>::new();
     let state = service.states.borrow_and_update().clone();
-    if !send(&mut socket, Packet::Snapshot(VERSION, &state)).await {
+    if !send(&mut socket, Packet::Snapshot(WIRE_VERSION, &state)).await {
         return;
     }
     for frame in replay {
-        if state.workspace.parent(frame.pane).is_some() && !binary(&mut socket, &frame).await {
+        if !binary(&mut socket, &frame).await {
             return;
         }
     }
-    drop(state);
+    let mut sync = SyncState {
+        previous: state,
+        sequence: 0,
+    };
     // A slow image decode or search must not hold up PTY traffic.
     let mut replies: tokio::task::JoinSet<Result<Reply, oneshot::error::RecvError>> =
         tokio::task::JoinSet::new();
@@ -130,21 +156,29 @@ pub(super) async fn peer(mut socket: Socket, mut service: Service, client: Strin
         tokio::select! {
             changed=service.states.changed()=>{
                 if changed.is_err(){break}
-                let state=service.states.borrow_and_update().clone();
-                if !send(&mut socket,Packet::Snapshot(VERSION,&state)).await{break}
+                if !sync.publish(&mut socket,&mut service).await{break}
             }
             frame=frames.recv()=>{
-                let Ok(frame)=frame else{break};
-                if !binary(&mut socket,&frame).await{break}
+                match frame {
+                    Ok(frame) => if !binary(&mut socket,&frame).await{break},
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        // Only the terminal stream fell behind. Keep in-flight
+                        // commands and workspace state on the same connection.
+                        let (checkpoints, live) = service.frames.subscribe().await;
+                        frames = live;
+                        for frame in checkpoints {
+                            if !binary(&mut socket,&frame).await{return}
+                        }
+                    }
+                    Err(_) => break,
+                }
             }
             reply=replies.join_next(),if !replies.is_empty()=>{
                 let Some(Ok(Ok(reply)))=reply else {break};
                 // An edit can complete in the same tick as its snapshot. The
                 // client can only focus a pane it already knows about.
-                if reply.focus.is_some() && service.states.has_changed().unwrap_or(false){
-                    let state=service.states.borrow_and_update().clone();
-                    if !send(&mut socket,Packet::Snapshot(VERSION,&state)).await{break}
-                }
+                if reply.focus.is_some() && service.states.has_changed().unwrap_or(false)
+                    && !sync.publish(&mut socket,&mut service).await {break}
                 if !send(&mut socket,Packet::Reply(&reply)).await{break}
             }
             msg=socket.recv()=>match msg{
@@ -157,14 +191,19 @@ pub(super) async fn peer(mut socket: Socket, mut service: Service, client: Strin
                 }
                 Some(Ok(Message::Binary(bytes)))=>{
                     let Some(frame)=TerminalFrame::decode(&bytes)else{break};
+                    if sync.previous.workspace.parent(frame.pane).is_none() {break}
                     let next=input.entry(frame.pane).or_insert(1);
                     if *next!=frame.sequence{break}
-                    let op=match frame.op{
-                        TerminalOp::Input(data)=>ShellRequest::Input(data),
-                        TerminalOp::Resize(w,h)=>ShellRequest::Resize((w.clamp(2,512),h.clamp(1,256)).into()),
-                        TerminalOp::Output(_)=>break,
+                    let bytes=match frame.op{
+                        TerminalOp::Input(bytes)=>bytes,
+                        TerminalOp::Resize(w,h)=>{
+                            sizes.insert(frame.pane,(w.clamp(2,512),h.clamp(1,256)).into());
+                            Vec::new()
+                        },
+                        TerminalOp::Output(_) | TerminalOp::Restore(..)=>break,
                     };
                     let (tx,rx)=oneshot::channel();
+                    let op=terminal::Input{source,size:sizes.get(&frame.pane).copied(),bytes};
                     if service.tx.send(Signal::Input(frame.pane,op,tx)).is_err()||rx.await!=Ok(true){break}
                     *next+=1;
                 }
@@ -178,7 +217,11 @@ pub(super) async fn peer(mut socket: Socket, mut service: Service, client: Strin
 async fn binary(socket: &mut Socket, frame: &TerminalFrame) -> bool {
     matches!(
         tokio::time::timeout(
-            Duration::from_secs(3),
+            Duration::from_secs(if matches!(socket, Socket::Peer(..)) {
+                60
+            } else {
+                3
+            }),
             socket.send(Message::Binary(frame.encode().into()))
         )
         .await,

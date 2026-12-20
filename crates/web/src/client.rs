@@ -1,7 +1,7 @@
-//! The browser owns one WebSocket. The same hyperUI Terminal and AgentPanel
+//! The browser owns one workspace stream. The same hyperUI Terminal and AgentPanel
 //! used on the Mac consume its messages through the normal workspace client.
 use cormac_core::*;
-use hyperui::terminal::{NetworkShell, ShellBridge, ShellRequest};
+use hyperui::terminal::{NetworkShell, ShellBridge, ShellEvent, ShellRequest};
 use serde::Deserialize;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -30,12 +30,15 @@ extern "C" {
 #[derive(Deserialize)]
 enum Packet {
     Snapshot(u32, Snapshot),
+    Delta(Delta),
     Reply(Reply),
 }
 
 #[derive(Default)]
 pub struct Browser {
     epoch: u32,
+    state: Option<Snapshot>,
+    sequence: u64,
     pending: HashSet<Id>,
     replies: VecDeque<Reply>,
     // ShellBridge contains a single-consumer receiver, polled only by the UI.
@@ -43,19 +46,19 @@ pub struct Browser {
 }
 struct Channel {
     shell: Option<NetworkShell>,
-    bridge: ShellBridge,
-    output: u64,
+    bridge: ShellBridge<ShellEvent>,
+    output: Option<u64>,
     input: u64,
     size: Option<(u16, u16)>,
 }
 
 impl Default for Channel {
     fn default() -> Self {
-        let (shell, bridge) = NetworkShell::channel();
+        let (shell, bridge) = NetworkShell::synchronized();
         Self {
             shell: Some(shell),
             bridge,
-            output: 0,
+            output: None,
             input: 0,
             size: None,
         }
@@ -73,15 +76,25 @@ impl Channel {
             .encode(),
         )
     }
+    fn send_size(&mut self, id: Id) -> bool {
+        self.size
+            .take()
+            .is_none_or(|(w, h)| self.send(id, TerminalOp::Resize(w, h)))
+    }
     fn flush(&mut self, id: Id) -> bool {
         while let Ok(request) = self.bridge.requests.try_recv() {
             match request {
                 // Attaching a spectator must not resize a running terminal.
-                ShellRequest::Resize(size) => self.size = Some((size.width, size.height)),
+                ShellRequest::Resize(size) => {
+                    self.size = Some((size.width, size.height));
+                    // A client that has already typed may still own the grid.
+                    // The host ignores this resize if another client took over.
+                    if self.input > 0 && !self.send_size(id) {
+                        return false;
+                    }
+                }
                 ShellRequest::Input(data) => {
-                    if let Some((w, h)) = self.size
-                        && !self.send(id, TerminalOp::Resize(w, h))
-                    {
+                    if !self.send_size(id) {
                         return false;
                     }
                     for chunk in data.chunks(65536) {
@@ -124,6 +137,8 @@ impl Client for Browser {
             // A new connection has fresh terminal sequences. Never resend an
             // uncertain edit, approval, prompt or keystroke after a disconnect.
             self.epoch = current;
+            self.state = None;
+            self.sequence = 0;
             terminals.clear();
             for id in self.pending.drain() {
                 self.replies.push_back(Reply {
@@ -138,7 +153,8 @@ impl Client for Browser {
         if current == 0 {
             return None;
         }
-        let mut latest = None;
+        let mut changed = false;
+        let mut layout = false;
         // Bound each pass below the hyperUI bridge capacity. More frames
         // stay in the browser queue until the next render tick.
         for _ in 0..32 {
@@ -148,22 +164,23 @@ impl Client for Browser {
             }
             if let Some(text) = msg.as_string() {
                 match serde_json::from_str::<Packet>(&text) {
-                    Ok(Packet::Snapshot(VERSION, s)) => {
-                        let mut keep = HashSet::new();
-                        for p in &s.workspace.projects {
-                            for id in p
-                                .panes()
-                                .filter(|l| l.content.is_none() && l.agent.is_none())
-                                .map(|l| l.id)
-                                .chain(p.quick)
-                            {
-                                keep.insert(id);
-                                terminals.entry(id).or_default();
-                            }
-                        }
-                        terminals.retain(|id, _| keep.contains(id));
-                        latest = Some(s);
+                    Ok(Packet::Snapshot(WIRE_VERSION, s)) if self.state.is_none() => {
+                        self.state = Some(s);
+                        changed = true;
+                        layout = true;
                         connected();
+                    }
+                    Ok(Packet::Delta(delta)) => {
+                        layout |= delta.workspace.is_some();
+                        if !self
+                            .state
+                            .as_mut()
+                            .is_some_and(|s| delta.apply(&mut self.sequence, s))
+                        {
+                            resync();
+                            return None;
+                        }
+                        changed = true;
                     }
                     Ok(Packet::Reply(r)) => {
                         if self.pending.remove(&r.id) {
@@ -177,25 +194,52 @@ impl Client for Browser {
                 }
             } else {
                 let bytes = js_sys::Uint8Array::new(&msg).to_vec();
-                let Some(TerminalFrame {
-                    pane,
-                    sequence,
-                    op: TerminalOp::Output(data),
-                }) = TerminalFrame::decode(&bytes)
+                let Some(TerminalFrame { pane, sequence, op }) = TerminalFrame::decode(&bytes)
                 else {
                     incompatible();
                     return None;
                 };
                 // Output can race the snapshot that announces a brand new pane.
                 let channel = terminals.entry(pane).or_default();
-                if (channel.output != 0 && sequence != channel.output + 1)
-                    || channel.bridge.output.try_send(Ok(data)).is_err()
-                {
+                let event = match op {
+                    TerminalOp::Restore(w, h, bytes) => ShellEvent::Restore((w, h).into(), bytes),
+                    _ if channel.output.and_then(|n| n.checked_add(1)) != Some(sequence) => {
+                        resync();
+                        return None;
+                    }
+                    TerminalOp::Resize(w, h)
+                        if (2..=512).contains(&w) && (1..=256).contains(&h) =>
+                    {
+                        ShellEvent::Resize((w, h).into())
+                    }
+                    TerminalOp::Output(bytes) => ShellEvent::Output(bytes),
+                    _ => {
+                        incompatible();
+                        return None;
+                    }
+                };
+                if channel.bridge.output.try_send(Ok(event)).is_err() {
                     resync();
                     return None;
                 }
-                channel.output = sequence;
+                channel.output = Some(sequence);
             }
+        }
+        if layout && let Some(s) = &self.state {
+            let mut keep = HashSet::new();
+            for p in &s.workspace.projects {
+                for id in p
+                    .panes()
+                    .filter(|l| l.content.is_none() && l.agent.is_none())
+                    .map(|l| l.id)
+                    .chain(p.quick)
+                {
+                    keep.insert(id);
+                    terminals.entry(id).or_default();
+                }
+            }
+            // A new shell may start before its announcing delta arrives.
+            terminals.retain(|id, _| keep.contains(id) || *id >= s.workspace.next);
         }
         for (&id, channel) in terminals.iter_mut() {
             if !channel.flush(id) {
@@ -203,6 +247,6 @@ impl Client for Browser {
                 break;
             }
         }
-        latest
+        if changed { self.state.clone() } else { None }
     }
 }

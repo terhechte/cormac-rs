@@ -116,21 +116,15 @@ async fn private_web_client_shares_a_live_session_and_can_be_revoked() {
         }
         let mut client = connect_async(request(origin)).await.unwrap().0;
         client.send(Message::Text(key.into())).await.unwrap();
-        assert!(
-            client
-                .next()
-                .await
-                .unwrap()
-                .unwrap()
-                .into_text()
-                .unwrap()
-                .contains("Snapshot")
-        );
+        let initial: serde_json::Value = serde_json::from_str(client.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(initial["Snapshot"][0], WIRE_VERSION);
+        let mut state: Snapshot = serde_json::from_value(initial["Snapshot"][1].clone()).unwrap();
+        let mut sequence = 0;
         let replay = client.next().await.unwrap().unwrap();
         let frame = TerminalFrame::decode(&replay.into_data()).unwrap();
         assert_eq!(frame.pane, 3);
         assert!(
-            matches!(frame.op,TerminalOp::Output(data) if data.windows(8).any(|s|s==b"REPLAYOK"))
+            matches!(frame.op,TerminalOp::Restore(80,24,data) if data.windows(8).any(|s|s==b"REPLAYOK"))
         );
 
         let req = Request {
@@ -153,9 +147,10 @@ async fn private_web_client_shares_a_live_session_and_can_be_revoked() {
         loop {
             if let Message::Text(t) = client.next().await.unwrap().unwrap() {
                 let packet: serde_json::Value = serde_json::from_str(&t).unwrap();
-                if let Some(s) = packet.get("Snapshot") {
-                    let s: Snapshot = serde_json::from_value(s[1].clone()).unwrap();
-                    announced = s.workspace.revision == 2;
+                if let Some(s) = packet.get("Delta") {
+                    let delta: Delta = serde_json::from_value(s.clone()).unwrap();
+                    assert!(delta.apply(&mut sequence, &mut state));
+                    announced = state.workspace.revision == 2;
                 }
                 if packet.get("Reply").is_some() {
                     assert!(announced && packet["Reply"]["focus"].is_number());

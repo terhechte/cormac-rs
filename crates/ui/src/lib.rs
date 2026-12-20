@@ -42,6 +42,7 @@ use std::{collections::HashMap, time::Duration};
 #[derive(Default, Resource)]
 struct View {
     state: Snapshot,
+    received_state: bool,
     #[cfg(target_os = "macos")]
     web_enabled: bool,
     #[cfg(target_os = "macos")]
@@ -398,7 +399,9 @@ fn receive(
         v.reveal = true
     }
     let replies = std::iter::from_fn(|| port.0.reply()).collect::<Vec<_>>();
+    v.received_state = false;
     if let Some(s) = port.0.snapshot() {
+        v.received_state = true;
         if v.state.workspace != s.workspace
             || v.state.chats.len() != s.chats.len()
             || s.chats.iter().any(|(id, chat)| {
@@ -505,27 +508,35 @@ fn sync_panels(
             *node = target
         }
         if let Some(mut view) = chat
+            && (v.received_state || view.is_added())
             && let Some(c) = v.state.chats.get(&p.0)
         {
             let working = c.busy.then(|| c.status.clone());
-            if view.working != working
-                || view.rows.len() != c.lines.len()
-                || view.rows.last().map(|r| &r.text) != c.lines.last().map(|l| &l.text)
-            {
-                view.rows = c
-                    .lines
-                    .iter()
-                    .enumerate()
-                    .map(|(i, l)| Row {
+            if view.working != working {
+                view.working = working;
+            }
+            // Preserve earlier rows and their allocations while the last
+            // message grows. Coalesced tool updates can also edit older rows.
+            if view.rows.len() > c.lines.len() {
+                view.rows.truncate(c.lines.len());
+            }
+            for (i, line) in c.lines.iter().enumerate() {
+                if let Some(row) = view.rows.get(i) {
+                    if row.label != line.label || row.text != line.text {
+                        let row = &mut view.rows[i];
+                        row.label.clone_from(&line.label);
+                        row.text.clone_from(&line.text);
+                    }
+                } else {
+                    view.rows.push(Row {
                         id: (p.0 << 32) + i as u64,
-                        label: l.label.clone(),
-                        text: l.text.clone(),
+                        label: line.label.clone(),
+                        text: line.text.clone(),
                         detail: String::new(),
                         edit: false,
                         streamed: 0,
-                    })
-                    .collect();
-                view.working = working;
+                    });
+                }
             }
         }
     }
@@ -545,9 +556,9 @@ fn sync_panels(
             } else if let Some(shell) = port.0.shell(id)
                 && let Ok(term) = Terminal::new(shell)
             {
-                #[cfg(target_arch = "wasm32")]
+                // Only the PTY owner's headless Rio parser sends device replies.
                 let term = term.as_mirror();
-                commands.spawn((base, term));
+                commands.spawn((base, term, BackgroundColor(Color::srgb_u8(18, 18, 18))));
             }
         }
     }

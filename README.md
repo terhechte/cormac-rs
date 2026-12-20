@@ -82,7 +82,11 @@ Leave SSH running and open the original private link in the other computer’s b
 
 ### Browser behavior
 
-Workspace changes are shared. Each client controls its own view. Typing in a terminal can change the grid size for other viewers. After an interruption the browser reconnects and receives a fresh snapshot plus up to 256 KiB of recent output per running terminal. Programs that redraw the entire screen may need a refresh. The client never automatically repeats a command, prompt, approval or keystroke after a disconnect. Check the workspace before retrying.
+Workspace changes are shared. Each client controls its own focus and view. Every terminal has one live PTY. The most recent typist controls its rows and columns. Other viewers see the same grid scaled to fit their panes. Opening or resizing a spectator window leaves running programs alone. Type in the terminal to take over sizing.
+
+After an interruption the browser reconnects and receives the current workspace and a checkpoint for each running terminal. Checkpoints include the normal and alternate screens, cursor, character styles, input modes and up to 2,000 rows of scrollback. If a checkpoint exceeds 2 MiB, Cormac restores both screens without older scrollback. Terminal graphics and custom palette overrides are outside the checkpoint format. A local selection or scroll position can reset.
+
+Cormac leaves the shell running on the Mac through a disconnect. Quitting the Mac app still ends the processes. The browser never automatically repeats a command, prompt, approval or keystroke after a disconnect. Check the workspace before retrying.
 
 File browsing, image previews, agent attachments and project paths refer to the Mac. Enter absolute Mac paths where a native file picker would normally appear. The web client cannot upload files to the workspace or open files in Mac apps. Use the on-screen controls if the browser reserves a shortcut.
 
@@ -189,7 +193,11 @@ Set `CORMAC_PROFILE` to a separate directory for testing. Set `CORMAC_NO_INDEX=1
 - `cormac-ui` runs the common hyperUI workspace with TerminalPlugin and ConversationPlugin. Each client owns its focus, overlays and scrolling. Files and image rendering are shared with the WASM build. The macOS browser plugin positions WebKit. The WebAssembly plugin sends the same pane rectangles and visibility changes to the DOM.
 - `cormac-history` contains the provider readers, conversation archive and index.
 - `cormac-link` implements the shared iroh stream framing, browser transport and QR decoder. The native host alone manages invitations, approval and revocation. A single authenticated connection carries the workspace and separate streams for Host browser panes.
-- `cormac-web` runs the same hyperUI workspace through WebGPU. A WebSocket carries versioned JSON commands, replies and snapshots alongside binary terminal input, resize and output packets.
+- `cormac-web` runs the same hyperUI workspace through WebGPU. Both Axum WebSockets and iroh carry versioned JSON state and replies alongside binary terminal frames.
+
+The workspace stream uses wire version 2. Rebuild and deploy both ends together. The saved workspace and command formats remain at version 1. Each connection begins with a full snapshot at sequence zero. The host then computes a delta from the last state sent to that client. A layout change sends the workspace tree. Changes to a running agent send the changed chat header, appended text or replacement rows, without repeating unrelated transcripts. A missing or out-of-order state update makes the client reconnect for a fresh baseline.
+
+Each live terminal has a headless Rio parser on the host. Keep `rio-vt` in sync with hyperUI’s `librio` revision. Only the host answers terminal queries. The native and browser mirrors consume ordered output and actual resize events. A reconnect starts with a binary restore frame at the host grid size and output sequence. If a subscriber falls behind the host broadcast queue, the host sends fresh terminal checkpoints over the existing connection. Workspace updates and pending command replies remain on that connection.
 
 `Service::serve_web` starts the opt-in Axum listener. It serves only the bootstrap and build artifacts. The browser sends the random key from the link fragment as its first WebSocket message. The host checks it before sending workspace data. Dropping the server closes the listener and active connections. A separate `Service::router` adapter for trusted loopback integrations uses a bearer token, rejects browser origins and accepts an optional `X-Cormac-Client` for command deduplication. Both adapters share the session handler at `/v1/ws`.
 

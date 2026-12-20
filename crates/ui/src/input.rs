@@ -285,6 +285,15 @@ pub fn keys(
         }
     }
 }
+// ImageNode centers and scales the host texture to fit. A spectating
+// window can have a very different aspect ratio from the current typist.
+fn terminal_rect(area: Rect, texture: Vec2) -> Rect {
+    if texture.min_element() <= 0. {
+        return area;
+    }
+    let scale = (area.size() / texture).min_element();
+    Rect::from_center_size(area.center(), texture * scale)
+}
 fn cell(r: Rect, pos: Vec2, grid: &TerminalGrid) -> (u16, u16) {
     let size = grid.size();
     let p = ((pos - r.min) / r.size()).clamp(Vec2::ZERO, Vec2::splat(0.99999));
@@ -302,7 +311,12 @@ pub fn pointer(
     mut view: ResMut<View>,
     mut port: ResMut<Port>,
     mut exit: MessageWriter<AppExit>,
-    terms: Query<(&Panel, &Terminal, &TerminalGrid)>,
+    terms: Query<(
+        &Panel,
+        &Terminal,
+        &TerminalGrid,
+        &bevy::ui::widget::ImageNodeSize,
+    )>,
     _main: bevy::ecs::system::NonSendMarker,
 ) {
     let v = &mut *view;
@@ -369,12 +383,12 @@ pub fn pointer(
                 v.scroll_by(-if e.x.abs() > e.y.abs() { e.x } else { e.y } * scale)
             }
         } else if let Some((id, r)) = target
-            && let Some((_, t, g)) = terms.iter().find(|(p, _, _)| p.0 == id)
+            && let Some((_, t, g, image)) = terms.iter().find(|(p, _, _, _)| p.0 == id)
         {
             v.wheel += e.y * scale / 16.;
             let lines = v.wheel.trunc() as i32;
             v.wheel -= lines as f32;
-            let (x, y) = cell(r, pos, g);
+            let (x, y) = cell(terminal_rect(r, image.size().as_vec2()), pos, g);
             if lines != 0 {
                 t.scroll_wheel(lines, x, y, shift)
             }
@@ -403,10 +417,13 @@ pub fn pointer(
                 v.select(id);
                 v.request(&mut port, Command::Remember(v.project, v.pane));
             }
-            if let Some((_, t, g)) = terms.iter().find(|(p, _, _)| p.0 == id) {
-                let (x, y) = cell(r, pos, g);
-                t.pointer_down(x, y, shift);
-                v.drag = Some(SelectText(id))
+            if let Some((_, t, g, image)) = terms.iter().find(|(p, _, _, _)| p.0 == id) {
+                let content = terminal_rect(r, image.size().as_vec2());
+                if content.contains(pos) {
+                    let (x, y) = cell(content, pos, g);
+                    t.pointer_down(x, y, shift);
+                    v.drag = Some(SelectText(id))
+                }
             }
         }
     }
@@ -444,9 +461,9 @@ pub fn pointer(
             }
             SelectText(id) => {
                 if let Some(r) = v.positions.get(&id)
-                    && let Some((_, t, g)) = terms.iter().find(|(p, _, _)| p.0 == id)
+                    && let Some((_, t, g, image)) = terms.iter().find(|(p, _, _, _)| p.0 == id)
                 {
-                    let (x, y) = cell(*r, pos, g);
+                    let (x, y) = cell(terminal_rect(*r, image.size().as_vec2()), pos, g);
                     if released {
                         t.pointer_up(x, y)
                     } else if !buttons.just_pressed(MouseButton::Left) {
@@ -464,6 +481,16 @@ pub fn pointer(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cursor_mapping_accounts_for_a_letterboxed_terminal() {
+        let grid = TerminalGrid::new((80, 24));
+        let area = Rect::from_corners(Vec2::ZERO, Vec2::splat(500.));
+        let r = terminal_rect(area, Vec2::new(1000., 500.));
+        assert_eq!(r.min, Vec2::new(0., 125.));
+        assert_eq!(cell(r, Vec2::new(250., 126.), &grid), (40, 0));
+        assert_eq!(cell(r, Vec2::new(499., 374.), &grid), (79, 23));
+        assert_eq!(terminal_rect(area, Vec2::ZERO), area);
+    }
     struct TestClient;
     impl Client for TestClient {
         type Shell = NetworkShell;
