@@ -1,0 +1,29 @@
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+default-members = ["."]
+
+[workspace.dependencies]
+hyperui = { path = "../hyperUI", features = ["agent", "terminal"] }
+bevy = { version = "=0.20.1", default-features = false }
+cormac-core = { path = "crates/core" }
+cormac-ui = { path = "crates/ui" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[package]
+name = "Cormac"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+cormac-ui.workspace = true
+cormac-host = { path = "crates/host" }
+
+[patch.crates-io]
+bevy_pbr = { path = "../hyperUI/third_party/bevy_pbr-0.20.1" }
+bevy_text = { path = "../hyperUI/third_party/bevy_text-0.20.1" }
+bevy_ui = { path = "../hyperUI/third_party/bevy_ui-0.20.1" }
+
+[profile.dev]
+debug = 0

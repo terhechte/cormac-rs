@@ -1,0 +1,589 @@
+//! Single owner of the running workspace. Both transports use the same dispatcher.
+mod agents;
+mod terminal;
+mod wire;
+use agents::Worker;
+use cormac_core::*;
+use cormac_history::{Archive, Index};
+use hui_acp::session::Event;
+use hyperui::terminal::{NetworkShell, ShellRequest};
+use std::{
+    collections::{BTreeMap, HashMap, VecDeque},
+    fs,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
+
+type Shells = Arc<Mutex<HashMap<Id, NetworkShell>>>;
+type Saved = Arc<Mutex<BTreeMap<Id, String>>>;
+enum Signal {
+    Agent(Id, u64, Box<Event>),
+    Exit(Id, u64, String),
+    Status(String),
+    Call(String, Request, oneshot::Sender<Reply>),
+    Input(Id, ShellRequest, oneshot::Sender<bool>),
+    Quit,
+}
+#[derive(Clone)]
+pub struct Service {
+    tx: mpsc::UnboundedSender<Signal>,
+    states: watch::Receiver<Arc<Snapshot>>,
+    frames: broadcast::Sender<terminal::Frame>,
+}
+pub struct Local {
+    service: Service,
+    shells: Shells,
+    saved: Saved,
+    replies: VecDeque<oneshot::Receiver<Reply>>,
+    first: bool,
+}
+impl Client for Local {
+    type Shell = NetworkShell;
+    fn snapshot(&mut self) -> Option<Snapshot> {
+        if self.first || self.service.states.has_changed().unwrap_or(false) {
+            self.first = false;
+            Some((**self.service.states.borrow_and_update()).clone())
+        } else {
+            None
+        }
+    }
+    fn shell(&mut self, id: Id) -> Option<NetworkShell> {
+        self.shells.lock().unwrap().remove(&id)
+    }
+    fn reply(&mut self) -> Option<Reply> {
+        for i in 0..self.replies.len() {
+            match self.replies[i].try_recv() {
+                Ok(reply) => {
+                    self.replies.remove(i);
+                    return Some(reply);
+                }
+                Err(oneshot::error::TryRecvError::Closed) => {
+                    self.replies.remove(i);
+                    return Some(Reply {
+                        error: Some("Host disconnected".into()),
+                        ..Default::default()
+                    });
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+    fn send(&mut self, r: Request) -> Result<(), String> {
+        if self.replies.len() > 128 {
+            return Err("Too many pending commands".into());
+        }
+        let (tx, rx) = oneshot::channel();
+        self.service
+            .tx
+            .send(Signal::Call(String::new(), r, tx))
+            .map_err(|e| e.to_string())?;
+        self.replies.push_back(rx);
+        Ok(())
+    }
+    fn save_output(&self, id: Id, text: String) {
+        if !text.trim().is_empty() {
+            let start = text.floor_char_boundary(text.len().saturating_sub(256 * 1024));
+            self.saved
+                .lock()
+                .unwrap()
+                .insert(id, text[start..].to_string());
+        }
+    }
+    fn history(&self, id: Id) -> Option<String> {
+        self.saved.lock().unwrap().get(&id).cloned()
+    }
+}
+pub struct Host {
+    pub service: Service,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+impl Drop for Host {
+    fn drop(&mut self) {
+        let _ = self.service.tx.send(Signal::Quit);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+fn save(path: &Path, value: &impl serde::Serialize) -> std::io::Result<()> {
+    use std::io::Write;
+    let tmp = path.with_extension("tmp");
+    let mut f = fs::File::create(&tmp)?;
+    serde_json::to_writer(&mut f, value)?;
+    f.flush()?;
+    f.sync_all()?;
+    fs::rename(tmp, path)
+}
+fn load_workspace(path: &Path, root: &Path) -> Result<Workspace, String> {
+    match fs::read(path) {
+        Ok(bytes) => {
+            let w: Workspace = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+            if !w.valid() {
+                return Err("Unsupported or damaged workspace. Original file left intact.".into());
+            }
+            Ok(w)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let mut w = Workspace::default();
+            w.edit(Edit::Project(root.display().to_string()))?;
+            Ok(w)
+        }
+        Err(e) => Err(e.to_string()),
+    }
+}
+pub fn start(dir: PathBuf, root: PathBuf, scan: bool) -> Result<(Host, Local), String> {
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)
+        .map_err(|e| e.to_string())?;
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("host.lock"))
+        .map_err(|e| e.to_string())?;
+    lock.try_lock()
+        .map_err(|e| format!("Cannot lock Cormac profile {}: {e}", dir.display()))?;
+    let workspace = load_workspace(&dir.join("workspace.json"), &root)?;
+    let saved: Saved = Arc::new(Mutex::new(
+        fs::read(dir.join("history.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default(),
+    ));
+    let initial = Snapshot {
+        workspace,
+        ..Default::default()
+    };
+    let (state_tx, states) = watch::channel(Arc::new(initial.clone()));
+    let (tx, rx) = mpsc::unbounded_channel();
+    let (frames, _) = broadcast::channel(256);
+    let service = Service { tx, states, frames };
+    let shells = Shells::default();
+    let local = Local {
+        service: service.clone(),
+        shells: shells.clone(),
+        saved: saved.clone(),
+        replies: VecDeque::new(),
+        first: true,
+    };
+    let (archive, mut records) = mpsc::unbounded_channel::<(Hit, String)>();
+    let actor = Actor {
+        archive,
+        dir,
+        service: service.clone(),
+        state: initial,
+        states: state_tx,
+        shells,
+        saved,
+        agents: HashMap::new(),
+        terminals: HashMap::new(),
+        serial: 1,
+        recent: VecDeque::new(),
+        dirty: None,
+    };
+    let thread = std::thread::Builder::new()
+        .name("Cormac host".into())
+        .spawn(move || {
+            let _lock = lock;
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let tasks = tokio::task::LocalSet::new();
+            let dir = actor.dir.clone();
+            let events = actor.service.tx.clone();
+            let writer = rt.spawn_blocking(move || {
+                let archive = match Archive::open(&dir) {
+                    Ok(db) => db,
+                    Err(e) => {
+                        let _ = events
+                            .send(Signal::Status(format!("Could not open conversations: {e}")));
+                        return;
+                    }
+                };
+                while let Some((hit, body)) = records.blocking_recv() {
+                    if let Err(e) = archive.save(hit, &body) {
+                        let _ = events.send(Signal::Status(format!(
+                            "Could not archive conversation: {e}"
+                        )));
+                    }
+                }
+            });
+            tasks.block_on(&rt, actor.run(rx, scan));
+            rt.block_on(async {
+                let _ = tokio::time::timeout(Duration::from_secs(4), async {
+                    tokio::join!(tasks, async {
+                        let _ = writer.await;
+                    });
+                })
+                .await;
+            });
+            rt.shutdown_timeout(Duration::from_millis(200));
+        })
+        .map_err(|e| e.to_string())?;
+    Ok((
+        Host {
+            service,
+            thread: Some(thread),
+        },
+        local,
+    ))
+}
+struct Actor {
+    archive: mpsc::UnboundedSender<(Hit, String)>,
+    dir: PathBuf,
+    service: Service,
+    state: Snapshot,
+    states: watch::Sender<Arc<Snapshot>>,
+    shells: Shells,
+    saved: Saved,
+    agents: HashMap<Id, Worker>,
+    terminals: HashMap<Id, (u64, terminal::Terminal)>,
+    serial: u64,
+    recent: VecDeque<(String, Reply)>,
+    dirty: Option<Instant>,
+}
+impl Actor {
+    fn publish(&self) {
+        self.states.send_replace(Arc::new(self.state.clone()));
+    }
+    fn dirty(&mut self) {
+        self.dirty.get_or_insert_with(Instant::now);
+    }
+    fn flush(&mut self) {
+        if let Err(e) = save(&self.dir.join("workspace.json"), &self.state.workspace) {
+            self.state.indexing = format!("Save failed: {e}");
+            self.publish()
+        } else {
+            self.dirty = None
+        }
+    }
+    fn launch(&mut self, id: Id, root: String, agent: Option<Agent>) -> Result<(), String> {
+        self.serial += 1;
+        let generation = self.serial;
+        let tx = self.service.tx.clone();
+        if let Some(a) = agent {
+            self.agents
+                .insert(id, Worker::spawn(id, generation, root, a, tx));
+            self.state.chats.insert(
+                id,
+                Chat {
+                    status: "Starting…".into(),
+                    ..Default::default()
+                },
+            );
+        } else {
+            let (shell, ui) = terminal::spawn(
+                id,
+                Path::new(&root),
+                self.service.frames.clone(),
+                move |err| {
+                    let _ = tx.send(Signal::Exit(id, generation, err));
+                },
+            )
+            .map_err(|e| format!("{root}: {e}"))?;
+            self.shells.lock().unwrap().insert(id, ui);
+            self.terminals.insert(id, (generation, shell));
+        }
+        self.state.errors.remove(&id);
+        Ok(())
+    }
+    fn clean(&mut self) {
+        let keep = |id: &Id| self.state.workspace.parent(*id).is_some();
+        self.shells.lock().unwrap().retain(|id, _| keep(id));
+        self.saved.lock().unwrap().retain(|id, _| keep(id));
+        self.agents.retain(|id, _| keep(id));
+        self.terminals.retain(|id, _| keep(id));
+        self.state.chats.retain(|id, _| keep(id));
+        self.state.errors.retain(|id, _| keep(id));
+        self.state.activity.retain(|(id, _)| keep(id));
+    }
+    fn change(&mut self, revision: u64, edit: Edit) -> Result<Option<Id>, String> {
+        let mut next = self.state.workspace.clone();
+        if next.revision != revision {
+            return Err("Workspace changed. Try again.".into());
+        }
+        let first = next.next;
+        let focus = next.edit(edit)?;
+        if let Some(id) = focus.filter(|v| *v >= first) {
+            let root = next.parent(id).ok_or("Unknown project")?.root.clone();
+            let a = next.pane_mut(id).and_then(|p| p.agent.clone());
+            self.launch(id, root, a)?;
+        }
+        self.state.workspace = next;
+        self.clean();
+        self.dirty();
+        Ok(focus)
+    }
+    fn handle(&mut self, cmd: Command) -> Result<Option<Id>, String> {
+        match cmd {
+            Command::Change { revision, edit } => return self.change(revision, edit),
+            Command::Remember(p, id) => {
+                self.state.workspace.remember(p, id);
+                self.dirty();
+            }
+            Command::Retry(id) => {
+                if !self.state.errors.contains_key(&id) {
+                    return Err("Session is already running".into());
+                }
+                let root = self
+                    .state
+                    .workspace
+                    .parent(id)
+                    .ok_or("Missing project")?
+                    .root
+                    .clone();
+                let a = self
+                    .state
+                    .workspace
+                    .pane_mut(id)
+                    .and_then(|p| p.agent.clone());
+                self.launch(id, root, a)?;
+            }
+            Command::Read(id) => {
+                if let Some(chat) = self.state.chats.get_mut(&id) {
+                    chat.attention = chat.permission.is_some()
+                }
+            }
+            Command::Prompt(id, ..)
+            | Command::Cancel(id)
+            | Command::Approve(id, ..)
+            | Command::Model(id, _)
+            | Command::Mode(id, _) => {
+                let chat = self.state.chats.get_mut(&id).ok_or("No such agent")?;
+                self.agents
+                    .get_mut(&id)
+                    .ok_or("Agent unavailable")?
+                    .act(chat, cmd)?;
+            }
+            _ => {}
+        }
+        Ok(None)
+    }
+    fn call(&mut self, client: String, req: Request, reply: oneshot::Sender<Reply>) {
+        let mut result = Reply {
+            id: req.id,
+            ..Default::default()
+        };
+        if req.version != VERSION {
+            result.error = Some("Incompatible protocol version".into());
+            let _ = reply.send(result);
+            return;
+        }
+        if let Some((_, done)) = self
+            .recent
+            .iter()
+            .find(|(peer, r)| *peer == client && r.id == req.id)
+        {
+            let _ = reply.send(done.clone());
+            return;
+        }
+        if matches!(req.command, Command::Search(_) | Command::Transcript(_)) {
+            let path = self.dir.join("sessions.db");
+            tokio::task::spawn_blocking(move || {
+                let query = Index::open(&path).and_then(|db| match req.command {
+                    Command::Search(f) => db.search(&f).map(|h| result.hits = Some(h)),
+                    Command::Transcript(k) => {
+                        db.transcript(&k).map(|t| result.transcript = Some(t))
+                    }
+                    _ => unreachable!(),
+                });
+                if let Err(e) = query {
+                    result.error = Some(e.to_string())
+                }
+                let _ = reply.send(result);
+            });
+            return;
+        }
+        match self.handle(req.command) {
+            Ok(f) => result.focus = f,
+            Err(e) => result.error = Some(e),
+        }
+        self.recent.push_back((client, result.clone()));
+        if self.recent.len() > 256 {
+            self.recent.pop_front();
+        }
+        self.publish();
+        let _ = reply.send(result);
+    }
+    fn record(&mut self, id: Id, text: String) {
+        self.state.activity.insert(0, (id, text));
+        self.state.activity.truncate(80);
+    }
+    fn agent_event(&mut self, id: Id, generation: u64, event: Event) {
+        let Some(worker) = self
+            .agents
+            .get_mut(&id)
+            .filter(|w| w.generation == generation)
+        else {
+            return;
+        };
+        let done = matches!(event, Event::Finished(_) | Event::Error(_));
+        self.serial += 1;
+        let chat = self.state.chats.get_mut(&id).unwrap();
+        let agent = self
+            .state
+            .workspace
+            .pane_mut(id)
+            .unwrap()
+            .agent
+            .as_mut()
+            .unwrap();
+        let persist = matches!(event, Event::Ready { .. } | Event::Model(_));
+        worker.handle(chat, agent, event, self.serial);
+        if done && let Some(sid) = agent.session.clone() {
+            let launch = agent.launch.clone();
+            let folder = self.state.workspace.parent(id).unwrap().root.clone();
+            let body = chat
+                .lines
+                .iter()
+                .map(|l| format!("{}  {}", l.label, l.text))
+                .collect::<Vec<_>>()
+                .join("\n\n");
+
+            let source = launch
+                .split_whitespace()
+                .next()
+                .unwrap_or("ACP")
+                .rsplit('/')
+                .next()
+                .unwrap_or("ACP")
+                .to_string();
+            let hit = Hit {
+                key: format!("acp:{launch}:{folder}:{sid}"),
+                source,
+                session: sid,
+                launch,
+                folder,
+                ..Default::default()
+            };
+            if self.archive.send((hit, body)).is_err() {
+                self.state.indexing = "Conversation archive unavailable".into();
+            }
+        }
+        if done {
+            self.record(id, self.state.chats[&id].status.clone());
+        }
+        if persist {
+            self.dirty();
+        }
+    }
+    fn refresh_sessions(&mut self, stop: Arc<AtomicBool>, scanning: Arc<AtomicBool>) {
+        let tx = self.service.tx.clone();
+        let path = self.dir.join("sessions.db");
+        let roots = self
+            .state
+            .workspace
+            .projects
+            .iter()
+            .map(|p| PathBuf::from(&p.root))
+            .collect::<Vec<_>>();
+        self.state.indexing = "Indexing sessions…".into();
+        tokio::task::spawn_blocking(move || {
+            let result = Index::open(&path).and_then(|db| {
+                db.refresh(
+                    &std::env::home_dir().unwrap_or_default(),
+                    &roots,
+                    || stop.load(Ordering::Relaxed),
+                    |n| {
+                        let _ = tx.send(Signal::Status(format!("Indexed {n} sessions")));
+                    },
+                )
+            });
+            let status = match result {
+                Ok(0) => String::new(),
+                Ok(n) => format!("{n} history warnings"),
+                Err(e) => e.to_string(),
+            };
+            let _ = tx.send(Signal::Status(status));
+            scanning.store(false, Ordering::Relaxed);
+        });
+    }
+
+    fn session_exited(&mut self, id: Id, generation: u64, error: String) {
+        if self
+            .agents
+            .get(&id)
+            .is_some_and(|w| w.generation == generation)
+            || self
+                .terminals
+                .get(&id)
+                .is_some_and(|(v, _)| *v == generation)
+        {
+            if self.agents.contains_key(&id) {
+                self.record(id, error.clone());
+            }
+            self.state.errors.insert(id, error);
+            self.agents.remove(&id);
+            self.terminals.remove(&id);
+            if let Some(c) = self.state.chats.get_mut(&id) {
+                c.busy = false;
+                c.ready = false;
+                c.attention = true;
+                c.permission = None;
+                c.status = "Disconnected".into();
+            }
+        }
+    }
+
+    async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Signal>, scan: bool) {
+        let stop = Arc::new(AtomicBool::new(false));
+        for p in self.state.workspace.projects.clone() {
+            for (id, a) in p
+                .panes()
+                .map(|p| (p.id, p.agent.clone()))
+                .chain(p.quick.map(|id| (id, None)))
+            {
+                if let Err(e) = self.launch(id, p.root.clone(), a) {
+                    self.state.errors.insert(id, e);
+                }
+            }
+        }
+        self.flush();
+        self.publish();
+        let mut tick = tokio::time::interval(Duration::from_millis(33));
+        let mut refresh = tokio::time::interval(Duration::from_secs(300));
+        let scanning = Arc::new(AtomicBool::new(false));
+        let mut changed = false;
+        loop {
+            tokio::select! {
+                _ = refresh.tick(), if scan => {
+                    if !scanning.swap(true,Ordering::Relaxed) {
+                        self.refresh_sessions(stop.clone(), scanning.clone());
+                        changed=true;
+                    }
+                }
+                _=tick.tick()=>{
+                    if self.dirty.is_some_and(|t|t.elapsed()>Duration::from_millis(450)){self.flush()}
+                    if changed{self.publish();changed=false}
+                }
+                signal=rx.recv()=>match signal{
+                    Some(Signal::Call(client,req,reply))=>self.call(client,req,reply),
+                    Some(Signal::Input(id,op,reply))=>{let _=reply.send(self.terminals.get(&id).is_some_and(|(_,t)|t.commands.try_send(op).is_ok()));}
+                    Some(Signal::Status(status))=>{self.state.indexing=status;changed=true}
+                    Some(Signal::Agent(id,g,e))=>{self.agent_event(id,g,*e);changed=true}
+                    Some(Signal::Exit(id,g,error)) => {
+                        self.session_exited(id,g,error);
+                        changed=true;
+                    }
+                    Some(Signal::Quit)|None=>break
+                }
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        self.agents.clear();
+        self.terminals.clear();
+        self.flush();
+        if let Err(e) = save(&self.dir.join("history.json"), &*self.saved.lock().unwrap()) {
+            eprintln!("Could not save terminal history: {e}")
+        }
+    }
+}

@@ -1,0 +1,8 @@
+[package]
+name = "cormac-web"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+cormac-ui.workspace = true
+cormac-core.workspace = true

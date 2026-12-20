@@ -1,0 +1,20 @@
+[package]
+name = "cormac-host"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+cormac-core.workspace = true
+cormac-history = { path = "../history" }
+hyperui.workspace = true
+hui-acp = { path = "../../../hyperUI/crates/hui-acp" }
+serde_json.workspace = true
+serde.workspace = true
+tokio = { version = "1", features = ["full"] }
+axum = { version = "0.8", features = ["ws"] }
+base64 = "0.22"
+
+[dev-dependencies]
+tempfile = "3"
+tokio-tungstenite = "0.29"
+futures-util = "0.3"

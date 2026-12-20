@@ -1,0 +1,655 @@
+pub(super) mod minimap;
+use super::*;
+use Action::*;
+use Overlay::*;
+
+pub fn bounds(r: Rect) -> Node {
+    Node {
+        position_type: PositionType::Absolute,
+        left: px(r.min.x),
+        top: px(r.min.y),
+        width: px(r.width()),
+        height: px(r.height()),
+        ..default()
+    }
+}
+fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect::new(x, y, x + w.max(0.), y + h.max(0.))
+}
+fn inset(r: Rect, d: f32) -> Rect {
+    rect(
+        r.min.x + d,
+        r.min.y + d,
+        r.width() - 2. * d,
+        r.height() - 2. * d,
+    )
+}
+fn short(s: &str, n: usize) -> String {
+    let mut chars = s.chars();
+    let mut out: String = chars.by_ref().take(n).collect();
+    if chars.next().is_some() {
+        out.push('…')
+    }
+    out
+}
+pub fn lines(text: &str, width: f32) -> Vec<String> {
+    let n = ((width.min(780.) - 80.) / 8.4).max(15.) as usize;
+    let mut result = vec![];
+    for line in text.lines() {
+        let mut chars = line.chars().peekable();
+        if chars.peek().is_none() {
+            result.push(String::new())
+        }
+        while chars.peek().is_some() {
+            result.push(chars.by_ref().take(n).collect())
+        }
+    }
+    result
+}
+struct Canvas<'a, 'w, 's> {
+    commands: &'a mut Commands<'w, 's>,
+    hits: Vec<(Rect, Action)>,
+    z: i32,
+}
+impl Canvas<'_, '_, '_> {
+    fn surface(&mut self, r: Rect, color: Tok, radius: f32) -> Entity {
+        self.commands
+            .spawn((
+                Chrome,
+                Node {
+                    border_radius: BorderRadius::all(px(radius)),
+                    overflow: Overflow::clip(),
+                    align_items: AlignItems::Center,
+                    ..bounds(r)
+                },
+                GlobalZIndex(self.z),
+                Bg(color),
+                Pickable::IGNORE,
+            ))
+            .id()
+    }
+    fn label(&mut self, r: Rect, title: impl Into<String>, color: Tok, size: f32, bold: bool) {
+        let s = title.into();
+        let e = self
+            .commands
+            .spawn((
+                Chrome,
+                Node {
+                    overflow: Overflow::clip(),
+                    align_items: AlignItems::Center,
+                    ..bounds(r)
+                },
+                GlobalZIndex(self.z + 1),
+                Pickable::IGNORE,
+            ))
+            .id();
+        self.commands.spawn((
+            ChildOf(e),
+            design::text(
+                s,
+                if bold {
+                    design::font_bold(size)
+                } else {
+                    design::font(size)
+                },
+                color,
+            ),
+            TextLayout::no_wrap(),
+        ));
+    }
+    fn button(&mut self, r: Rect, name: &str, a: Action, selected: bool) {
+        let id = self.surface(r, if selected { Tok::Accent } else { Tok::Field }, 7.);
+        self.commands
+            .entity(id)
+            .remove::<Pickable>()
+            .insert(HoverBg(if selected {
+                Tok::AccentHover
+            } else {
+                Tok::FieldHover
+            }));
+        self.commands.entity(id).insert(Node {
+            border_radius: BorderRadius::all(px(7)),
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::Center,
+            overflow: Overflow::clip(),
+            ..bounds(r)
+        });
+        self.commands.spawn((
+            ChildOf(id),
+            design::text(
+                name.to_owned(),
+                design::font_bold(12.),
+                if selected { Tok::OnAccent } else { Tok::Text },
+            ),
+            TextLayout::no_wrap(),
+        ));
+        self.hits.push((r, a));
+    }
+}
+pub fn layout(mut commands: Commands, old: Query<Entity, With<Chrome>>, mut view: ResMut<View>) {
+    let v = &mut *view;
+    if !v.dirty {
+        return;
+    }
+    v.dirty = false;
+    for entity in &old {
+        commands.entity(entity).despawn();
+    }
+    let mut c = Canvas {
+        commands: &mut commands,
+        hits: vec![],
+        z: -4,
+    };
+    v.positions.clear();
+    let (w, h) = (v.size.x, v.size.y);
+    c.surface(rect(0., 0., w, h), Tok::Canvas, 0.);
+    c.z = -3;
+    c.surface(rect(0., 0., w, 50.), Tok::Panel, 0.);
+    c.surface(rect(0., 49., w, 1.), Tok::Border, 0.);
+    c.z = 0;
+    let start = if cfg!(target_os = "macos") { 84. } else { 12. };
+    let mut x = start;
+    let tabs = &v.state.workspace.projects;
+    let count = (((w - start - 336.) / 114.) as usize).max(1);
+    let offset = tabs
+        .iter()
+        .position(|p| p.id == v.project)
+        .unwrap_or(0)
+        .saturating_sub(count - 1);
+    for p in tabs.iter().skip(offset).take(count) {
+        let active = v.project == p.id;
+        let area = rect(x, 10., 110., 30.);
+        let e = c.surface(area, if active { Tok::FieldRaised } else { Tok::Panel }, 8.);
+        c.commands
+            .entity(e)
+            .remove::<Pickable>()
+            .insert(HoverBg(Tok::FieldHover));
+        c.hits.push((
+            area,
+            if active {
+                Show(Overlay::Project)
+            } else {
+                Action::Project(p.id)
+            },
+        ));
+        c.z = 1;
+        minimap::swatch(&mut c, rect(x + 9., 21., 8., 8.), p.color);
+        c.label(
+            rect(x + 23., 10., 79., 30.),
+            short(&p.name, 11),
+            if active { Tok::Text } else { Tok::Text2 },
+            13.,
+            active,
+        );
+        if p.panes()
+            .any(|pane| v.state.chats.get(&pane.id).is_some_and(|s| s.attention))
+        {
+            c.surface(rect(x + 100., 14., 6., 6.), Tok::Warning, 3.);
+        }
+        c.z = 0;
+        x += 114.;
+    }
+    c.button(rect(x, 11., 28., 28.), "+", NewProject, false);
+    let attention = v.state.chats.values().filter(|chat| chat.attention).count();
+    let mut right = w - 12.;
+    for (name, width, action, selected) in [
+        ("+ Card".to_string(), 68., Show(Picker(false)), true),
+        (
+            "Map".into(),
+            48.,
+            Show(Map(MapScope::All(None), None)),
+            false,
+        ),
+        ("Find".into(), 50., Show(Search), false),
+        (
+            if attention > 0 {
+                format!("Agents {attention}")
+            } else {
+                "Agents".into()
+            },
+            72.,
+            Show(Center),
+            attention > 0,
+        ),
+        ("⌘ K".into(), 44., Show(Palette), false),
+    ] {
+        if right - width < x + 31. {
+            break;
+        }
+        right -= width;
+        c.button(rect(right, 11., width, 28.), &name, action, selected);
+        right -= 6.;
+    }
+    let mut bottom = h - 32.;
+    let project = v.current().cloned();
+    if let Some(p) = &project {
+        if v.quick
+            && let Some(id) = p.quick
+        {
+            let height = (h * 0.32).max(115.);
+            bottom -= height + 8.;
+            c.surface(rect(12., bottom, w - 24., height), Tok::Accent, 9.);
+            c.label(
+                rect(24., bottom, 200., 26.),
+                "Quick Terminal",
+                Tok::OnAccent,
+                12.,
+                true,
+            );
+            c.button(rect(w - 83., bottom + 2., 62., 22.), "Hide", Quick, false);
+            v.positions
+                .insert(id, rect(15., bottom + 26., w - 30., height - 29.));
+        }
+        let mut left = 12.;
+        if v.reveal && !v.max {
+            let mut offset = *v.scroll.get(&p.id).unwrap_or(&0.);
+            for card in &p.cards {
+                if card.tree.contains(v.pane) {
+                    if left + card.width - offset > w - 12. {
+                        offset = left + card.width - w + 12.
+                    }
+                    if left - offset < 12. {
+                        offset = left - 12.
+                    }
+                    break;
+                }
+                left += card.width + 12.;
+            }
+            v.scroll.insert(p.id, offset.max(0.));
+        }
+        v.reveal = false;
+        left = 12. - v.scroll.get(&p.id).copied().unwrap_or_default();
+        for (i, card) in p.cards.iter().enumerate() {
+            let active = card.tree.contains(v.pane);
+            if v.max && !active {
+                continue;
+            }
+            let width = if v.max { w - 24. } else { card.width };
+            let x = if v.max { 12. } else { left };
+            left += width + 12.;
+            if x + width < 0. || x > w {
+                continue;
+            }
+            let id = if active { v.pane } else { card.tree.first() };
+            let r = rect(x, 62., width, bottom - 72.);
+            c.z = -2;
+            c.surface(
+                r,
+                if active && !v.quick {
+                    Tok::Accent
+                } else {
+                    Tok::BorderStrong
+                },
+                12.,
+            );
+            c.z = -1;
+            c.surface(inset(r, 1.5), Tok::Panel, 11.);
+            c.z = 0;
+            c.hits.push((rect(x, 62., width, 38.), Select(id)));
+            c.label(
+                rect(x + 14., 62., 32., 38.),
+                format!("{:02}", i + 1),
+                if active { Tok::AccentFg } else { Tok::Text3 },
+                12.,
+                true,
+            );
+            let name = if card.tree.leaves().iter().all(|l| l.agent.is_none()) {
+                "Terminal"
+            } else {
+                &card.title
+            };
+            c.label(
+                rect(x + 45., 62., width - 200., 38.),
+                name,
+                if card
+                    .tree
+                    .leaves()
+                    .iter()
+                    .any(|l| v.state.chats.get(&l.id).is_some_and(|chat| chat.attention))
+                {
+                    Tok::Warning
+                } else {
+                    Tok::Text
+                },
+                14.,
+                true,
+            );
+            for (j, (s, a)) in [
+                ("×", Show(Confirm(Edit::CloseCard(id)))),
+                ("•••", Show(Overlay::Card(id))),
+                ("Split", Change(Edit::Split(id, Axis::Rows))),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                c.button(
+                    rect(x + width - 43. - j as f32 * 42., 69., 36., 24.),
+                    s,
+                    a,
+                    false,
+                )
+            }
+            let inside = rect(x + 4., 100., width - 8., r.height() - 42.);
+            pane(&mut c, v, &card.tree, inside, &mut vec![]);
+            if !v.max {
+                c.hits
+                    .push((rect(x + width - 4., 62., 10., r.height()), Resize(id, x)))
+            }
+        }
+        c.label(
+            rect(15., h - 32., w - 300., 28.),
+            &p.root,
+            Tok::Text2,
+            12.,
+            false,
+        );
+    }
+    if project.as_ref().is_none_or(|p| p.cards.is_empty()) {
+        c.label(
+            rect(w / 2. - 120., h / 2. - 58., 300., 35.),
+            "Your workspace",
+            Tok::Text,
+            22.,
+            true,
+        );
+        c.button(
+            rect(w / 2. - 120., h / 2., 110., 34.),
+            "Open project",
+            NewProject,
+            true,
+        );
+        if project.is_some() {
+            c.button(
+                rect(w / 2., h / 2., 120., 34.),
+                "Create card",
+                Show(Picker(false)),
+                false,
+            );
+        }
+    }
+    c.z = 4;
+    c.label(
+        rect(w - 320., h - 32., 152., 28.),
+        &v.state.indexing,
+        Tok::Text3,
+        11.,
+        false,
+    );
+    c.button(
+        rect(w - 160., h - 29., 100., 23.),
+        "Quick Terminal",
+        Quick,
+        v.quick,
+    );
+    c.button(rect(w - 54., h - 29., 41., 23.), "⚙", Show(Settings), false);
+    if let Some(o) = v.overlay.clone() {
+        overlay(&mut c, v, &o)
+    }
+    if !v.toast.is_empty() {
+        c.z = 31;
+        c.surface(rect(12., h - 37., w - 24., 33.), Tok::DangerSoft, 8.);
+        c.label(
+            rect(23., h - 37., w - 48., 33.),
+            &v.toast,
+            Tok::Danger,
+            13.,
+            true,
+        );
+    }
+    v.boxes = c.hits;
+}
+fn parts(r: Rect, axis: Axis, ratio: f32, gap: f32) -> (Rect, Rect, Rect) {
+    let mut a = r;
+    let mut b = r;
+    let mut divider = r;
+    let i = if axis == Axis::Rows { 1 } else { 0 };
+    let mid = r.min[i] + r.size()[i] * ratio;
+    a.max[i] = mid - gap / 2.;
+    b.min[i] = mid + gap / 2.;
+    divider.min[i] = a.max[i];
+    divider.max[i] = b.min[i];
+    (a, b, divider)
+}
+fn pane(c: &mut Canvas, v: &mut View, tree: &Tree, r: Rect, path: &mut Vec<bool>) {
+    if r.width() < 4. || r.height() < 4. {
+        return;
+    }
+    match tree {
+        Tree::Split {
+            axis,
+            ratio,
+            first,
+            second,
+        } => {
+            let (a, b, d) = parts(r, *axis, *ratio, 6.);
+            c.hits
+                .push((d, Divide(tree.first(), path.clone(), *axis, r)));
+            path.push(false);
+            pane(c, v, first, a, path);
+            path.pop();
+            path.push(true);
+            pane(c, v, second, b, path);
+            path.pop();
+        }
+        Tree::Leaf(p) => {
+            let id = p.id;
+            let active = id == v.active();
+            c.z = 0;
+            c.surface(r, if active { Tok::AccentSoft } else { Tok::Field }, 6.);
+            c.z = 1;
+            let mut content = inset(r, 2.);
+            if let Some(err) = v.state.errors.get(&id) {
+                c.label(
+                    rect(r.min.x + 8., r.min.y, r.width() - 90., 30.),
+                    err,
+                    Tok::Danger,
+                    12.,
+                    false,
+                );
+                c.button(
+                    rect(r.max.x - 70., r.min.y, 66., 28.),
+                    "Retry",
+                    Send(Command::Retry(id)),
+                    true,
+                );
+                content.min.y += 32.;
+            } else if let Some(agent) = &p.agent {
+                let chat = v.state.chats.get(&id);
+                let permission = chat.and_then(|c| c.permission.as_ref());
+                let pending = permission.is_some();
+                let text = chat.map_or("Starting", |c| &c.status);
+                let files = v.attachments.get(&id).map_or(0, Vec::len);
+                let status = if files > 0 {
+                    format!("{text} · {files} attached")
+                } else {
+                    format!("{text}   {}", agent.model)
+                };
+                c.label(
+                    rect(r.min.x + 9., r.min.y, r.width() - 170., 30.),
+                    status,
+                    Tok::Text2,
+                    12.,
+                    false,
+                );
+                c.button(
+                    rect(r.max.x - 140., r.min.y + 2., 70., 25.),
+                    if pending { "Review" } else { "Agent" },
+                    if let Some(permission) = permission {
+                        Show(Permission(id, permission.id))
+                    } else {
+                        Show(Options(id))
+                    },
+                    pending,
+                );
+                c.button(
+                    rect(r.max.x - 65., r.min.y + 2., 61., 25.),
+                    "Attach",
+                    Attach(id),
+                    false,
+                );
+                content.min.y += 31.;
+            }
+            if content.height() > 5. {
+                v.positions.insert(id, content);
+            }
+        }
+    }
+}
+fn overlay(c: &mut Canvas, v: &mut View, o: &Overlay) {
+    let (w, h) = (v.size.x, v.size.y);
+    c.hits.clear();
+    c.z = 8;
+    c.commands.spawn((
+        Chrome,
+        bounds(rect(0., 0., w, h)),
+        GlobalZIndex(7),
+        BackgroundColor(Color::srgba(
+            0.015,
+            0.02,
+            0.04,
+            if matches!(o, Map(..)) { 0.12 } else { 0.52 },
+        )),
+    ));
+    if let Map(scope, pending) = o {
+        minimap::draw(c, v, *scope, *pending);
+        return;
+    }
+    let field = matches!(o, Palette | Search | Profile | RenameProject);
+    let detail = matches!(o, Detail(_));
+    let width = (w - 48.).min(if detail || matches!(o, Search) {
+        780.
+    } else {
+        550.
+    });
+    let rows = menus::rows(v);
+    let header = if field { 110. } else { 60. };
+    let count = (((h - header - 90.) / 38.) as usize).clamp(2, 12);
+    let height = if detail {
+        h - 80.
+    } else {
+        header + rows.len().clamp(1, count) as f32 * 38. + 16.
+    };
+    let x = (w - width) / 2.;
+    let y = ((h - height) * 0.3).max(24.);
+    c.surface(rect(x, y, width, height), Tok::Panel, 15.);
+    c.z = 10;
+    c.hits.push((rect(x, y, width, height), Ignore));
+    c.label(
+        rect(x + 20., y + 10., width - 100., 38.),
+        menus::heading(v, o),
+        Tok::Text,
+        17.,
+        true,
+    );
+    c.button(
+        rect(x + width - 62., y + 14., 44., 26.),
+        "Esc",
+        Dismiss,
+        false,
+    );
+    if field {
+        c.surface(rect(x + 15., y + 53., width - 30., 39.), Tok::Field, 8.);
+        let text = if v.input.is_empty() {
+            if matches!(o, Search) {
+                "Search messages    project:   agent:   since:YYYY-MM-DD".into()
+            } else {
+                "Type here…".into()
+            }
+        } else {
+            format!("{}│", v.input)
+        };
+        c.label(
+            rect(x + 26., y + 53., width - 55., 39.),
+            text,
+            Tok::Text,
+            14.,
+            false,
+        );
+    }
+    if let Detail(hit) = o {
+        if let Some(hit) = hit {
+            c.label(
+                rect(x + 20., y + 49., width - 165., 28.),
+                format!("{}    {}    {}", hit.source, hit.date, hit.folder),
+                Tok::Text2,
+                12.,
+                false,
+            );
+            if !hit.launch.is_empty() && !hit.session.is_empty() {
+                c.button(
+                    rect(x + width - 141., y + 48., 122., 26.),
+                    "Resume ACP",
+                    Resume(hit.clone()),
+                    true,
+                )
+            }
+        }
+        for (i, line) in lines(&v.detail, w)
+            .iter()
+            .skip(v.skip)
+            .take(((height - 110.) / 21.) as usize)
+            .enumerate()
+        {
+            c.label(
+                rect(x + 22., y + 85. + i as f32 * 21., width - 44., 21.),
+                line,
+                Tok::Text,
+                13.,
+                false,
+            )
+        }
+        return;
+    }
+    if rows.is_empty() {
+        c.label(
+            rect(x + 20., y + header, width - 40., 28.),
+            "No matches",
+            Tok::Text3,
+            13.,
+            false,
+        )
+    }
+    for (i, (name, hint, a)) in rows.iter().enumerate().skip(v.skip).take(count) {
+        let r = rect(
+            x + 12.,
+            y + header + (i - v.skip) as f32 * 38.,
+            width - 24.,
+            35.,
+        );
+        let e = c.surface(
+            r,
+            if i == v.choice {
+                Tok::AccentSoft
+            } else {
+                Tok::Panel
+            },
+            7.,
+        );
+        c.commands
+            .entity(e)
+            .remove::<Pickable>()
+            .insert(HoverBg(Tok::FieldHover));
+        c.hits.push((r, a.clone()));
+        let hint_w = if hint.is_empty() {
+            0.
+        } else {
+            (hint.chars().count() as f32 * 7. + 14.).min(width * 0.34)
+        };
+        c.label(
+            rect(r.min.x + 10., r.min.y, width - hint_w - 48., 35.),
+            name,
+            Tok::Text,
+            13.,
+            false,
+        );
+        if !hint.is_empty() {
+            c.label(
+                rect(r.max.x - hint_w, r.min.y, hint_w - 4., 35.),
+                hint,
+                Tok::Text2,
+                12.,
+                false,
+            );
+        }
+    }
+}

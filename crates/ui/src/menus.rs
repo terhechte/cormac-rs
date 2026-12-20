@@ -1,0 +1,474 @@
+use super::*;
+use Action::*;
+use Overlay::*;
+
+pub type Menu = Vec<(String, String, Action)>;
+pub fn commands(v: &View) -> Menu {
+    let id = v.pane;
+    let mut list = vec![
+        ("New project", "⌥⌘N", NewProject),
+        ("Project settings", "", Show(Overlay::Project)),
+        ("New card", "⌘N", Show(Picker(false))),
+        ("Append card", "⇧⌘N", Show(Picker(true))),
+        ("New agent", "⇧⌘C", NewAgent),
+        ("Previous card", "⌘[", Step(-1)),
+        ("Next card", "⌘]", Step(1)),
+        ("Previous project", "⇧⌘[", Tab(-1)),
+        ("Next project", "⇧⌘]", Tab(1)),
+        ("Move card left", "⌃⌘←", Change(Edit::Move(id, -1))),
+        ("Move card right", "⌃⌘→", Change(Edit::Move(id, 1))),
+        ("Maximize card", "⌃Space", Max),
+        (
+            "Split top / bottom",
+            "⌘D",
+            Change(Edit::Split(id, Axis::Rows)),
+        ),
+        (
+            "Split side by side",
+            "⇧⌘D",
+            Change(Edit::Split(id, Axis::Columns)),
+        ),
+        ("Next pane", "⌥Tab", Cycle(1)),
+        ("Previous pane", "⇧⌥Tab", Cycle(-1)),
+        ("Minimap", "⌘.", Show(Map(MapScope::Current, None))),
+        ("All projects", "⇧⌘.", Show(Map(MapScope::All(None), None))),
+        ("Quick Terminal", "⌘`", Quick),
+        ("Search sessions", "⌘F", Show(Search)),
+        ("Agent Control Center", "⇧⌘A", Show(Center)),
+        ("Terminal history", "", History(v.active())),
+        ("Close pane", "⌃⌘W", Show(Confirm(Edit::ClosePane(id)))),
+        ("Close card", "⌘W", Show(Confirm(Edit::CloseCard(id)))),
+        (
+            "Close project",
+            "⇧⌘W",
+            Show(Confirm(Edit::CloseProject(v.project))),
+        ),
+        ("Settings", "⌘,", Show(Settings)),
+        ("Shortcuts", "⌘?", Show(Help)),
+        ("Quit Cormac", "⌘Q", Quit),
+    ];
+    if matches!(v.overlay, Some(Help)) {
+        list.push(("Command palette", "⌘K", Show(Palette)))
+    }
+    list.into_iter()
+        .filter(|(name, _, _)| name.to_lowercase().contains(&v.input.to_lowercase()))
+        .map(|(a, b, c)| (a.into(), b.into(), c))
+        .collect()
+}
+pub fn rows(v: &View) -> Menu {
+    let mut rows = vec![];
+    let mut add = |name: &str, hint: &str, action| rows.push((name.into(), hint.into(), action));
+    let settings = v.state.workspace.settings.clone();
+    match v.overlay.as_ref() {
+        Some(Palette | Help) => return commands(v),
+        Some(Picker(end)) => {
+            add("Terminal", "1", NewCard(*end, None));
+            for (i, p) in settings.profiles.iter().enumerate() {
+                add(p, &(i + 2).to_string(), NewCard(*end, Some(p.clone())))
+            }
+            add("Add ACP profile…", "", Show(Profile));
+        }
+        Some(Card(id)) => {
+            for (name, action) in [
+                ("Split top / bottom", Change(Edit::Split(*id, Axis::Rows))),
+                (
+                    "Split side by side",
+                    Change(Edit::Split(*id, Axis::Columns)),
+                ),
+                ("Maximize or restore", Max),
+                ("Move left", Change(Edit::Move(*id, -1))),
+                ("Move right", Change(Edit::Move(*id, 1))),
+                ("Previous terminal output", History(*id)),
+                ("Close pane", Show(Confirm(Edit::ClosePane(*id)))),
+                ("Close card", Show(Confirm(Edit::CloseCard(*id)))),
+            ] {
+                add(name, "", action)
+            }
+        }
+        Some(Overlay::Project) => {
+            if let Some(p) = v.current() {
+                add("Rename project", "", Show(RenameProject));
+                add("Change color", "", Change(Edit::Color(p.id, p.color + 1)));
+                add("Move left", "", Change(Edit::MoveProject(p.id, -1)));
+                add("Move right", "", Change(Edit::MoveProject(p.id, 1)));
+                add(
+                    "Close project",
+                    "⇧⌘W",
+                    Show(Confirm(Edit::CloseProject(p.id))),
+                );
+            }
+        }
+        Some(Settings) => {
+            let mut s = settings.clone();
+            s.light = !s.light;
+            add(
+                if s.light {
+                    "Use light theme"
+                } else {
+                    "Use dark theme"
+                },
+                "",
+                Change(Edit::Settings(s)),
+            );
+            for n in [-1, 1] {
+                let mut s = settings.clone();
+                s.font = s.font.saturating_add_signed(n);
+                add(
+                    if n < 0 {
+                        "Decrease terminal font"
+                    } else {
+                        "Increase terminal font"
+                    },
+                    &format!("{} pt", settings.font),
+                    Change(Edit::Settings(s)),
+                )
+            }
+            add("Add ACP profile…", "", Show(Profile));
+            for (i, cmd) in settings.profiles.iter().enumerate() {
+                let mut s = settings.clone();
+                s.profiles.remove(i);
+                add(cmd, "Remove profile", Change(Edit::Settings(s)))
+            }
+        }
+        Some(Options(id)) => {
+            if let Some(c) = v.state.chats.get(id) {
+                add("Attach file…", "", Attach(*id));
+                if let Some(paths) = v.attachments.get(id) {
+                    for (n, file) in paths.iter().enumerate() {
+                        add(
+                            file.rsplit('/').next().unwrap_or(file),
+                            "Remove",
+                            Detach(*id, n),
+                        );
+                    }
+                }
+                for (key, name) in &c.models {
+                    add(name, "Model", Send(Command::Model(*id, key.clone())))
+                }
+                for (key, name) in &c.modes {
+                    add(name, "Mode", Send(Command::Mode(*id, key.clone())))
+                }
+            }
+        }
+        Some(Confirm(e)) => {
+            add("Cancel", "Esc", Dismiss);
+            add("Close and stop running work", "", Change(e.clone()))
+        }
+        Some(Permission(id, token)) => {
+            if let Some(p) = v
+                .state
+                .chats
+                .get(id)
+                .and_then(|c| c.permission.as_ref())
+                .filter(|p| p.id == *token)
+            {
+                for (k, name) in &p.choices {
+                    add(name, "", Send(Command::Approve(*id, p.id, k.clone())))
+                }
+            }
+        }
+        Some(Center) => {
+            for project in &v.state.workspace.projects {
+                for p in project.panes() {
+                    if let Some(c) = v.state.chats.get(&p.id) {
+                        let name = &project.card(p.id).unwrap().title;
+                        add(
+                            &format!("{}  /  {name}", project.name),
+                            &c.status,
+                            Select(p.id),
+                        );
+                    }
+                }
+            }
+            for (id, event) in &v.state.activity {
+                if let Some(project) = v.state.workspace.parent(*id)
+                    && let Some(card) = project.card(*id)
+                {
+                    add(
+                        &format!("{} · {} / {}", event, project.name, card.title),
+                        "Recent",
+                        Select(*id),
+                    );
+                }
+            }
+        }
+        Some(Search) => {
+            for (i, h) in v.results.iter().enumerate() {
+                add(
+                    &h.snippet.replace(['\n', '\r'], " "),
+                    &format!(
+                        "{}  {}",
+                        h.source,
+                        h.date.chars().take(10).collect::<String>()
+                    ),
+                    Hit(i),
+                )
+            }
+            if v.filter.page > 0 {
+                add("Previous page", "", Page(-1))
+            }
+            if v.results.len() == PAGE {
+                add("Next page", "", Page(1))
+            }
+        }
+        Some(RenameProject | Profile) => add("Save", "Return", Commit),
+        _ => {}
+    }
+    rows
+}
+pub fn heading(v: &View, o: &Overlay) -> String {
+    match o {
+        Palette => "Commands",
+        Help => "Keyboard shortcuts",
+        Picker(_) => "New card",
+        Settings => "Settings",
+        Profile => "ACP executable and arguments",
+        Overlay::Project => "Project",
+        RenameProject => "Project name",
+        Center => "Agent Control Center",
+        Options(_) => "Agent controls",
+        Search => "Search sessions",
+        Detail(_) => "Session history",
+        Card(_) => "Card actions",
+        Confirm(_) => "Close and stop running work?",
+        Permission(id, token) => {
+            return v
+                .state
+                .chats
+                .get(id)
+                .and_then(|c| c.permission.as_ref())
+                .filter(|p| p.id == *token)
+                .map(|p| p.title.clone())
+                .unwrap_or("Request expired".into());
+        }
+        Map(..) => "Minimap",
+    }
+    .into()
+}
+impl View {
+    pub fn search(&mut self, port: &mut Port, page: u32) {
+        let mut f = Filter {
+            page,
+            ..Default::default()
+        };
+        let mut words = vec![];
+        for word in self.input.split_whitespace() {
+            if let Some(p) = word.strip_prefix("project:") {
+                f.project = p.into()
+            } else if let Some(p) = word.strip_prefix("agent:") {
+                f.provider = p.into()
+            } else if let Some(p) = word.strip_prefix("since:") {
+                f.since = p.into()
+            } else {
+                words.push(word)
+            }
+        }
+        f.query = words.join(" ");
+        self.filter = f.clone();
+        self.last_search = self.request(port, Command::Search(f))
+    }
+    pub fn act(&mut self, action: Action, port: &mut Port, exit: &mut MessageWriter<AppExit>) {
+        let mut remember = false;
+        self.dirty = true;
+        match action {
+            Ignore | Resize(..) | Divide(..) | SelectText(..) => return,
+            NewAgent => {
+                self.open(Picker(false));
+                self.choice = 1;
+                return;
+            }
+            Show(m) => {
+                if let Overlay::Card(id) = m {
+                    self.select(id);
+                    self.request(port, Command::Remember(self.project, self.pane));
+                }
+                let search = matches!(m, Search);
+                self.open(m);
+                if search {
+                    self.results.clear();
+                    self.search(port, 0)
+                }
+                return;
+            }
+            Dismiss => {}
+            Quit => {
+                exit.write(AppExit::Success);
+            }
+            Action::Project(id) => {
+                self.switch(id);
+                remember = true
+            }
+            Select(id) => {
+                self.select(id);
+                remember = true;
+                if self.state.chats.contains_key(&id) {
+                    self.request(port, Command::Read(id));
+                }
+            }
+            NewProject =>
+            {
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(path) = rfd::FileDialog::new().pick_folder() {
+                    self.edit(port, Edit::Project(path.display().to_string()))
+                }
+            }
+            NewCard(end, agent) => {
+                let after = if end { None } else { self.card().map(|c| c.id) };
+                self.edit(
+                    port,
+                    Edit::Card {
+                        project: self.project,
+                        after,
+                        agent: agent.map(|launch| Agent {
+                            launch,
+                            session: None,
+                            model: String::new(),
+                        }),
+                    },
+                );
+            }
+            Change(e) => self.edit(port, e),
+            Send(cmd) => {
+                self.request(port, cmd);
+            }
+            Commit => {
+                if matches!(self.overlay, Some(Profile)) {
+                    let mut s = self.state.workspace.settings.clone();
+                    s.profiles.push(self.input.trim().into());
+                    self.edit(port, Edit::Settings(s))
+                } else {
+                    self.edit(port, Edit::Rename(self.project, self.input.clone()))
+                }
+            }
+            Max => {
+                self.max = !self.max;
+                self.reveal = true;
+            }
+            Quick => {
+                if self.quick {
+                    self.quick = false
+                } else if let Some(id) = self.current().and_then(|p| p.quick) {
+                    self.select(id)
+                } else {
+                    self.edit(port, Edit::Quick(self.project))
+                }
+            }
+            Step(n) | Cycle(n) | Tab(n) => {
+                let ids: Vec<_> = match action {
+                    Step(_) => self
+                        .current()
+                        .map(|p| p.cards.iter().map(|c| c.tree.first()).collect())
+                        .unwrap_or_default(),
+                    Cycle(_) => self
+                        .card()
+                        .map(|c| c.tree.leaves().iter().map(|p| p.id).collect())
+                        .unwrap_or_default(),
+                    _ => self.state.workspace.projects.iter().map(|p| p.id).collect(),
+                };
+                if !ids.is_empty() {
+                    let current = match action {
+                        Tab(_) => self.project,
+                        Step(_) => self.card().map_or(0, |c| c.tree.first()),
+                        _ => self.pane,
+                    };
+                    let i = ids.iter().position(|v| *v == current).unwrap_or(0);
+                    let dest = ids[(i as i32 + n).rem_euclid(ids.len() as i32) as usize];
+                    if matches!(action, Tab(_)) {
+                        self.switch(dest)
+                    } else {
+                        self.select(dest)
+                    }
+                    remember = true;
+                }
+            }
+            Detach(id, n) => {
+                if let Some(files) = self.attachments.get_mut(&id)
+                    && n < files.len()
+                {
+                    files.remove(n);
+                }
+            }
+            Attach(id) => {
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(file) = rfd::FileDialog::new().pick_file() {
+                    let files = self.attachments.entry(id).or_default();
+                    let path = file.display().to_string();
+                    if files.len() >= 8 {
+                        self.error("Attach up to eight files per prompt".into())
+                    } else if !files.contains(&path) {
+                        files.push(path)
+                    }
+                }
+                let _ = id;
+            }
+            History(id) => {
+                self.detail = port
+                    .0
+                    .history(id)
+                    .unwrap_or_else(|| "No output saved from the previous session.".into());
+                self.open(Detail(None));
+                return;
+            }
+            Hit(i) => {
+                if let Some(h) = self.results.get(i).cloned() {
+                    self.detail = String::new();
+                    self.last_search = self.request(port, Command::Transcript(h.key.clone()));
+                    self.open(Detail(Some(h)));
+                    return;
+                }
+            }
+            Resume(h) => {
+                let live = self
+                    .state
+                    .workspace
+                    .projects
+                    .iter()
+                    .filter(|p| p.root == h.folder)
+                    .flat_map(|p| p.panes())
+                    .find(|p| {
+                        p.agent.as_ref().is_some_and(|a| {
+                            a.launch == h.launch && a.session.as_ref() == Some(&h.session)
+                        })
+                    })
+                    .map(|p| p.id);
+                if let Some(id) = live {
+                    self.select(id);
+                    remember = true;
+                } else if !self.state.workspace.settings.profiles.contains(&h.launch) {
+                    self.error("Add the original ACP profile in Settings before resuming".into());
+                    return;
+                } else if let Some(p) = self
+                    .state
+                    .workspace
+                    .projects
+                    .iter()
+                    .find(|p| p.root == h.folder)
+                {
+                    self.edit(
+                        port,
+                        Edit::Card {
+                            project: p.id,
+                            after: None,
+                            agent: Some(Agent {
+                                launch: h.launch,
+                                session: Some(h.session),
+                                model: String::new(),
+                            }),
+                        },
+                    )
+                } else {
+                    self.error("Open the original project before resuming".into());
+                    return;
+                }
+            }
+            Page(n) => {
+                self.search(port, self.filter.page.saturating_add_signed(n));
+                return;
+            }
+        }
+        if remember {
+            self.request(port, Command::Remember(self.project, self.pane));
+        }
+        self.close();
+    }
+}

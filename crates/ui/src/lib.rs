@@ -1,0 +1,649 @@
+//! Shared hyperUI workspace. All process and disk operations go through Client.
+mod draw;
+mod input;
+#[cfg(target_os = "macos")]
+mod macos;
+mod menus;
+
+use bevy::{
+    input::{
+        keyboard::KeyboardInput,
+        mouse::{MouseScrollUnit, MouseWheel},
+    },
+    input_focus::{FocusCause, InputFocus, InputFocusSystems},
+    prelude::*,
+    window::{ExitCondition, WindowCloseRequested},
+    winit::{UpdateMode, WinitSettings},
+};
+use cormac_core::{
+    Agent, Axis, Card, Chat, Client, Command, Edit, Filter, Hit, Id, Line, PAGE, Project, Reply,
+    Request, Snapshot, Tree, VERSION,
+};
+use hyperui::{
+    HyperUiPlugin,
+    agent::{composer::Prompt, transcript::Row},
+    conversation::{AgentPanel, Conversation, ConversationPlugin, PromptRequest},
+    design::{self, Bg, HoverBg, Theme, Tok},
+    terminal::{
+        NetworkShell, ShellBridge, Terminal, TerminalFocus, TerminalGrid, TerminalPlugin,
+        TerminalRenderConfig, TerminalSizing,
+    },
+};
+use std::{collections::HashMap, sync::Mutex, time::Duration};
+
+#[derive(Default, Resource)]
+struct View {
+    state: Snapshot,
+    project: Id,
+    pane: Id,
+    quick: bool,
+    max: bool,
+    scroll: HashMap<Id, f32>,
+    size: Vec2,
+    dirty: bool,
+    reveal: bool,
+    focus: bool,
+    id: Id,
+    overlay: Option<Overlay>,
+    input: String,
+    choice: usize,
+    skip: usize,
+    results: Vec<Hit>,
+    filter: Filter,
+    last_search: Id,
+    search_delay: Option<f32>,
+    detail: String,
+    toast: String,
+    boxes: Vec<(Rect, Action)>,
+    positions: HashMap<Id, Rect>,
+    drag: Option<Action>,
+    wheel: f32,
+    attachments: HashMap<Id, Vec<String>>,
+    drafts: HashMap<Id, PromptRequest>,
+    restore: bool,
+    titles: HashMap<Id, String>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MapScope {
+    Current,
+    All(Option<Id>),
+}
+#[derive(Clone, Debug)]
+enum Overlay {
+    Map(MapScope, Option<Id>),
+    Palette,
+    Help,
+    Picker(bool),
+    Settings,
+    Profile,
+    Project,
+    RenameProject,
+    Confirm(Edit),
+    Center,
+    Options(Id),
+    Search,
+    Detail(Option<Hit>),
+    Permission(Id, Id),
+    Card(Id),
+}
+#[derive(Clone, Debug)]
+enum Action {
+    Show(Overlay),
+    NewAgent,
+    Dismiss,
+    Select(Id),
+    Project(Id),
+    NewProject,
+    NewCard(bool, Option<String>),
+    Change(Edit),
+    Commit,
+    Quick,
+    Step(i32),
+    Tab(i32),
+    Cycle(i32),
+    Max,
+    Attach(Id),
+    Detach(Id, usize),
+    Send(Command),
+    History(Id),
+    Hit(usize),
+    Resume(Hit),
+    Page(i32),
+    Quit,
+    Resize(Id, f32),
+    Divide(Id, Vec<bool>, Axis, Rect),
+    SelectText(Id),
+    Ignore,
+}
+#[derive(Resource)]
+struct Port(Box<dyn Client<Shell = NetworkShell>>);
+#[derive(Component)]
+struct Panel(Id);
+#[derive(Component)]
+struct Chrome;
+impl View {
+    fn current(&self) -> Option<&Project> {
+        self.state.workspace.project(self.project)
+    }
+    fn card(&self) -> Option<&Card> {
+        self.current()?.card(self.pane)
+    }
+    fn active(&self) -> Id {
+        if self.quick {
+            self.current().and_then(|p| p.quick).unwrap_or(self.pane)
+        } else {
+            self.pane
+        }
+    }
+    fn select(&mut self, id: Id) {
+        if let Some(p) = self.state.workspace.parent(id) {
+            self.quick = p.quick == Some(id);
+            if !self.quick {
+                if self.project != p.id {
+                    self.max = false
+                }
+                self.pane = id
+            }
+            self.project = p.id;
+            self.reveal = true;
+            self.focus = true;
+            self.dirty = true;
+        }
+    }
+    fn switch(&mut self, p: Id) {
+        if let Some(project) = self.state.workspace.project(p) {
+            self.project = p;
+            self.pane = project.selected;
+            self.max = false;
+            self.quick = false;
+            self.reveal = true;
+            self.focus = true;
+            self.dirty = true;
+        }
+    }
+    fn request(&mut self, client: &mut Port, command: Command) -> Id {
+        self.id += 1;
+        if let Err(e) = client.0.send(Request {
+            version: VERSION,
+            id: self.id,
+            command,
+        }) {
+            self.error(e);
+            return 0;
+        }
+        self.id
+    }
+    fn edit(&mut self, client: &mut Port, edit: Edit) {
+        self.request(
+            client,
+            Command::Change {
+                revision: self.state.workspace.revision,
+                edit,
+            },
+        );
+    }
+    fn error(&mut self, message: String) {
+        self.toast = message;
+        self.dirty = true;
+    }
+    fn close(&mut self) {
+        self.search_delay = None;
+        self.overlay = None;
+        self.input.clear();
+        self.dirty = true;
+        self.focus = true;
+        self.choice = 0;
+        self.skip = 0;
+    }
+    fn open(&mut self, m: Overlay) {
+        self.close();
+        self.focus = false;
+        self.toast.clear();
+        if matches!(m, Overlay::RenameProject) {
+            self.input = self.current().map_or_else(String::new, |p| p.name.clone())
+        }
+        if matches!(m, Overlay::Map(MapScope::Current, None))
+            && let Some(p) = self.current()
+        {
+            let index = p
+                .cards
+                .iter()
+                .position(|c| c.tree.contains(self.pane))
+                .unwrap_or(0);
+            let visible = draw::minimap::current_capacity(self.size.x);
+            self.skip = index
+                .saturating_sub(visible / 2)
+                .min(p.cards.len().saturating_sub(visible));
+        }
+        self.overlay = Some(m);
+    }
+    fn scroll_by(&mut self, amount: f32) {
+        let Some(p) = self.current() else { return };
+        let end = (p.cards.iter().map(|c| c.width + 12.).sum::<f32>() + 16. - self.size.x).max(0.);
+        let offset = self.scroll.entry(self.project).or_default();
+        *offset = (*offset + amount).clamp(0., end);
+        self.dirty = true;
+    }
+}
+
+pub fn run(client: impl Client<Shell = NetworkShell>) {
+    workspace_app(client).run();
+}
+
+/// The same window, panels and input systems used for interactive and fixture runs.
+pub fn workspace_app(client: impl Client<Shell = NetworkShell>) -> App {
+    let mut window = hyperui::platform::window("Cormac", Some("#cormac"));
+    window.resolution = bevy::window::WindowResolution::new(1320, 840);
+    window.resize_constraints.min_width = 560.;
+    window.resize_constraints.min_height = 400.;
+    let mut app = App::new();
+    app.insert_resource(Port(Box::new(client)))
+        .init_resource::<View>()
+        .insert_resource(WinitSettings {
+            focused_mode: UpdateMode::reactive(Duration::from_millis(32)),
+            unfocused_mode: UpdateMode::reactive_low_power(Duration::from_millis(110)),
+        })
+        .add_plugins((
+            DefaultPlugins.set(WindowPlugin {
+                primary_window: Some(window),
+                exit_condition: ExitCondition::DontExit,
+                close_when_requested: false,
+                ..default()
+            }),
+            HyperUiPlugin,
+            hyperui::platform::PlatformPlugin,
+            TerminalPlugin,
+            ConversationPlugin,
+        ))
+        .insert_resource(Theme { dark: true })
+        .add_systems(Startup, |mut commands: Commands| {
+            commands.spawn((Camera2d, IsDefaultUiCamera));
+        })
+        .add_systems(
+            PreUpdate,
+            (
+                receive,
+                input::keys,
+                input::pointer,
+                update_titles,
+                draw::layout,
+                sync_panels,
+                focus,
+            )
+                .chain()
+                .after(bevy::input::InputSystems)
+                .before(InputFocusSystems::Dispatch),
+        )
+        .add_systems(Update, (prompts, copy_message, close_window))
+        .add_systems(Last, shutdown);
+    #[cfg(target_os = "macos")]
+    app.add_systems(PreUpdate, macos::menu.before(receive));
+    app
+}
+
+fn update_titles(
+    mut v: ResMut<View>,
+    terms: Query<(&Panel, &Terminal)>,
+    time: Res<Time>,
+    mut next: Local<f32>,
+) {
+    if !matches!(v.overlay, Some(Overlay::Map(..))) {
+        *next = 0.;
+        return;
+    }
+    if time.elapsed_secs() < *next {
+        return;
+    }
+    *next = time.elapsed_secs() + 0.333;
+    let titles = terms
+        .iter()
+        .map(|(p, t)| (p.0, t.title()))
+        .collect::<HashMap<_, _>>();
+    if titles != v.titles {
+        v.titles = titles;
+        v.dirty = true
+    }
+}
+
+fn receive(
+    mut commands: Commands,
+    mut view: ResMut<View>,
+    mut port: ResMut<Port>,
+    panels: Query<&Panel>,
+    w: Single<&Window>,
+    mut theme: ResMut<Theme>,
+    time: Res<Time>,
+) {
+    let v = &mut *view;
+    if let Some(delay) = &mut v.search_delay {
+        *delay -= time.delta_secs();
+        if *delay <= 0. {
+            v.search_delay = None;
+            v.search(&mut port, 0);
+        }
+    }
+    if v.size != w.size() {
+        v.size = w.size();
+        v.dirty = true;
+        v.reveal = true
+    }
+    let replies = std::iter::from_fn(|| port.0.reply()).collect::<Vec<_>>();
+    if let Some(s) = port.0.snapshot() {
+        if v.state.workspace != s.workspace
+            || v.state.chats.len() != s.chats.len()
+            || s.chats.iter().any(|(id, chat)| {
+                v.state.chats.get(id).is_none_or(|old| {
+                    old.status != chat.status
+                        || old.attention != chat.attention
+                        || old.permission != chat.permission
+                        || old.models != chat.models
+                        || old.modes != chat.modes
+                        || old.mode != chat.mode
+                })
+            })
+            || v.state.errors != s.errors
+            || v.state.activity != s.activity
+            || v.state.indexing != s.indexing
+        {
+            v.dirty = true
+        }
+        v.state = s;
+        if theme.dark == v.state.workspace.settings.light {
+            theme.dark = !theme.dark
+        }
+        if v.current().is_none() {
+            v.switch(v.state.workspace.selected)
+        }
+        if v.card().is_none()
+            && let Some(p) = v.current()
+        {
+            v.pane = p.selected
+        }
+    }
+    for r in replies {
+        if let Some(prompt) = v.drafts.remove(&r.id)
+            && r.error.is_none()
+        {
+            if let PromptRequest::Submit { panel, .. } = &prompt
+                && let Ok(p) = panels.get(*panel)
+            {
+                v.attachments.remove(&p.0);
+                v.dirty = true;
+            }
+            prompt.accept(&mut commands);
+        }
+        if let Some(e) = r.error {
+            v.error(e)
+        }
+        if let Some(id) = r.focus {
+            v.select(id)
+        }
+        if r.id == v.last_search {
+            if let Some(hits) = r.hits {
+                v.results = hits;
+                v.choice = 0;
+                v.skip = 0;
+                v.dirty = true
+            }
+            if let Some(text) = r.transcript {
+                v.detail = text;
+                v.dirty = true
+            }
+        }
+    }
+}
+type PanelComponents<'a> = (
+    Entity,
+    &'a Panel,
+    &'a mut Node,
+    Option<&'a mut Conversation>,
+    Option<&'a Terminal>,
+);
+fn sync_panels(
+    mut commands: Commands,
+    mut port: ResMut<Port>,
+    v: Res<View>,
+    w: Single<&Window>,
+    mut panels: Query<PanelComponents<'_>>,
+    mut configs: Query<&mut TerminalRenderConfig>,
+) {
+    let settings = &v.state.workspace.settings;
+    let desired = TerminalSizing::FromFont {
+        font_size: settings.font as f32,
+        line_height: 1.15,
+    };
+    for mut config in &mut configs {
+        if config.sizing != desired || config.raster.scale != w.scale_factor() {
+            config.sizing = desired;
+            config.raster.scale = w.scale_factor()
+        }
+    }
+    let mut existing = HashMap::new();
+    for (entity, p, mut node, chat, term) in &mut panels {
+        if v.state.workspace.parent(p.0).is_none()
+            || term.is_some_and(|t| t.error().is_some() && !v.state.errors.contains_key(&p.0))
+        {
+            commands.entity(entity).despawn();
+            continue;
+        }
+        existing.insert(p.0, entity);
+        let target = panel_node(&v, p.0);
+        if *node != target {
+            *node = target
+        }
+        if let Some(mut view) = chat
+            && let Some(c) = v.state.chats.get(&p.0)
+        {
+            let working = c.busy.then(|| c.status.clone());
+            if view.working != working
+                || view.rows.len() != c.lines.len()
+                || view.rows.last().map(|r| &r.text) != c.lines.last().map(|l| &l.text)
+            {
+                view.rows = c
+                    .lines
+                    .iter()
+                    .enumerate()
+                    .map(|(i, l)| Row {
+                        id: (p.0 << 32) + i as u64,
+                        label: l.label.clone(),
+                        text: l.text.clone(),
+                        detail: String::new(),
+                        edit: false,
+                        streamed: 0,
+                    })
+                    .collect();
+                view.working = working;
+            }
+        }
+    }
+    for p in &v.state.workspace.projects {
+        for id in p.panes().map(|p| p.id).chain(p.quick) {
+            if existing.contains_key(&id) {
+                continue;
+            }
+            let base = (Panel(id), panel_node(&v, id), GlobalZIndex(2));
+            if v.state.chats.contains_key(&id) {
+                commands.spawn((base, AgentPanel, Bg(Tok::Panel)));
+            } else if let Some(shell) = port.0.shell(id)
+                && let Ok(term) = Terminal::new(shell)
+            {
+                commands.spawn((base, term));
+            }
+        }
+    }
+}
+fn panel_node(v: &View, id: Id) -> Node {
+    let Some(rect) = v.positions.get(&id) else {
+        return Node {
+            display: Display::None,
+            ..default()
+        };
+    };
+    Node {
+        flex_direction: FlexDirection::Column,
+        overflow: Overflow::clip(),
+        padding: UiRect::all(px(if v.state.chats.contains_key(&id) {
+            10.
+        } else {
+            0.
+        })),
+        ..draw::bounds(*rect)
+    }
+}
+fn focus(
+    mut view: ResMut<View>,
+    mut term: ResMut<TerminalFocus>,
+    mut focus: ResMut<InputFocus>,
+    panels: Query<(Entity, &Panel)>,
+    prompts: Query<Entity, With<Prompt>>,
+    parents: Query<&ChildOf>,
+    window: Single<&Window>,
+) {
+    if !window.focused {
+        view.focus = true;
+    }
+    if view.overlay.is_some() || !window.focused || view.restore {
+        term.0 = None;
+        focus.clear();
+        view.restore = false;
+        return;
+    }
+    let Some((entity, Panel(id))) = panels.iter().find(|(_, p)| p.0 == view.active()) else {
+        term.0 = None;
+        return;
+    };
+    if view.state.chats.contains_key(id) {
+        term.0 = None;
+        if view.focus
+            && let Some(field) = prompts
+                .iter()
+                .find(|field| parents.iter_ancestors(*field).any(|e| e == entity))
+        {
+            focus.set(field, FocusCause::Auto);
+            view.focus = false;
+        }
+    } else {
+        focus.clear();
+        term.0 = Some(entity);
+        view.focus = false;
+    }
+}
+fn prompts(
+    mut requests: MessageReader<PromptRequest>,
+    mut view: ResMut<View>,
+    mut port: ResMut<Port>,
+    panels: Query<&Panel>,
+) {
+    for req in requests.read() {
+        let cmd = match req {
+            PromptRequest::Submit { panel, text, .. } => {
+                let Ok(p) = panels.get(*panel) else { continue };
+                Command::Prompt(
+                    p.0,
+                    text.clone(),
+                    view.attachments.get(&p.0).cloned().unwrap_or_default(),
+                )
+            }
+            PromptRequest::Cancel { panel } => {
+                let Ok(p) = panels.get(*panel) else { continue };
+                Command::Cancel(p.0)
+            }
+        };
+        let request = view.request(&mut port, cmd);
+        if request != 0 {
+            view.drafts.insert(request, req.clone());
+        }
+    }
+}
+fn copy_message(mut events: MessageReader<hyperui::agent::Action>, v: Res<View>) {
+    for event in events.read() {
+        if let hyperui::agent::Action::CopyMessage(id) = event
+            && let Some(l) = v
+                .state
+                .chats
+                .get(&(id >> 32))
+                .and_then(|c| c.lines.get((*id as u32) as usize))
+        {
+            input::copy(l.text.clone())
+        }
+    }
+}
+fn close_window(
+    _main: bevy::ecs::system::NonSendMarker,
+    mut requests: MessageReader<WindowCloseRequested>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    if requests.read().count() == 0 {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(marker) = objc2_foundation::MainThreadMarker::new() {
+        objc2_app_kit::NSApplication::sharedApplication(marker).hide(None);
+        return;
+    }
+    exit.write(AppExit::Success);
+}
+fn shutdown(mut exit: MessageReader<AppExit>, panels: Query<(&Panel, &Terminal)>, port: Res<Port>) {
+    if exit.read().next().is_some() {
+        for (p, t) in &panels {
+            port.0.save_output(p.0, t.dump());
+        }
+    }
+}
+
+struct Preview {
+    snapshot: Option<Snapshot>,
+    bridges: Mutex<Vec<ShellBridge>>,
+}
+impl Client for Preview {
+    type Shell = NetworkShell;
+    fn snapshot(&mut self) -> Option<Snapshot> {
+        self.snapshot.take()
+    }
+    fn send(&mut self, _: Request) -> Result<(), String> {
+        Err("Preview is read-only".into())
+    }
+    fn reply(&mut self) -> Option<Reply> {
+        None
+    }
+    fn shell(&mut self, _: Id) -> Option<NetworkShell> {
+        let (shell, bridge) = NetworkShell::channel();
+        bridge
+            .output
+            .try_send(Ok(b"Shared terminal view\r\n".to_vec()))
+            .ok()?;
+        self.bridges.lock().unwrap().push(bridge);
+        Some(shell)
+    }
+}
+pub fn preview() {
+    let mut s = Snapshot::default();
+    s.workspace.edit(Edit::Project("/Preview".into())).unwrap();
+    let id = s
+        .workspace
+        .edit(Edit::Card {
+            project: 1,
+            after: None,
+            agent: Some(Agent {
+                launch: "Agent".into(),
+                session: None,
+                model: String::new(),
+            }),
+        })
+        .unwrap()
+        .unwrap();
+    s.chats.insert(
+        id,
+        Chat {
+            lines: vec![Line {
+                label: "Agent".into(),
+                text: "Connected to preview".into(),
+            }],
+            ..default()
+        },
+    );
+    run(Preview {
+        snapshot: Some(s),
+        bridges: Mutex::new(vec![]),
+    })
+}
