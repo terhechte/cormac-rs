@@ -183,6 +183,12 @@ pub(super) async fn peer(mut socket: Socket, mut service: Service, client: Strin
             }
             msg=socket.recv()=>match msg{
                 Some(Ok(Message::Text(text)))=>{
+                    // An application heartbeat works across both iroh and WebSockets.
+                    // It never reaches the actor or consumes a request sequence.
+                    if text.as_str()=="ping" {
+                        if !matches!(tokio::time::timeout(Duration::from_secs(10),socket.send(Message::Text("pong".into()))).await,Ok(Ok(()))) {break}
+                        continue;
+                    }
                     let Ok(req)=serde_json::from_str::<Request>(&text) else{break};
                     if replies.len()>=128 {break}
                     let (tx,rx)=oneshot::channel();

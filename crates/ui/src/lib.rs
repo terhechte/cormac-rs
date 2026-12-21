@@ -640,11 +640,16 @@ fn sync_panels(
         }
         existing.insert(p.0, entity);
         let target = panel_node(&v, p.0);
+        let was_hidden = node.display == Display::None;
         if *node != target {
             *node = target
         }
+        // Keep composers and scroll positions alive while offscreen. The host
+        // snapshot still advances, but rebuilding invisible transcripts for
+        // every streamed token is expensive. Catch up on the first visible frame.
         if let Some(mut view) = chat
-            && (v.received_state || view.is_added())
+            && node.display != Display::None
+            && (was_hidden || v.received_state || view.is_added())
             && let Some(c) = v.state.chats.get(&p.0)
         {
             let working = c.busy.then(|| c.status.clone());

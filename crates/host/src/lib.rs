@@ -236,6 +236,7 @@ pub fn start(dir: PathBuf, root: PathBuf, scan: bool) -> Result<(Host, Local), S
             .unwrap_or_default(),
     ));
     let initial = Snapshot {
+        heartbeat: true,
         workspace,
         ..Default::default()
     };

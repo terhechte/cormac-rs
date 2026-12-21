@@ -7,7 +7,8 @@ pub(crate) struct Session {
     page: watch::Sender<Option<Output>>,
     frame: watch::Sender<Option<Arc<Vec<u8>>>>,
     visible: bool,
-    size: (u16, u16),
+    size: Option<(u16, u16, u8)>,
+    resized: u64,
 }
 impl Session {
     pub(super) fn error(self, error: String) {
@@ -30,7 +31,8 @@ pub(super) fn connect(service: &Service, pane: Id) -> Desktop {
             page,
             frame,
             visible: true,
-            size: (880, 640),
+            size: None,
+            resized: 0,
         },
     ));
     Desktop {
@@ -44,6 +46,7 @@ pub(super) enum Work {
     Navigate(String),
     Local(Automation, ReplyTx),
     Input(Action),
+    View(Option<(u16, u16, u8)>),
 }
 impl Work {
     pub(super) fn fail(self, msg: &str) {
@@ -60,6 +63,7 @@ pub(super) struct Hub {
     commands: mpsc::Receiver<Work>,
     views: Vec<Session>,
     viewport: (u16, u16),
+    order: u64,
     latest: Option<Output>,
     frame: Option<Arc<Vec<u8>>>,
     pane: Id,
@@ -77,6 +81,7 @@ impl Hub {
             commands,
             views: vec![],
             viewport: (880, 640),
+            order: 0,
             latest: None,
             frame: None,
             pane,
@@ -116,23 +121,37 @@ impl Hub {
             Output::Error(e) => self.fail(e),
         }
     }
-    // All clients display the same pixels. The most recent resize determines the
-    // CSS viewport, even if a different viewer sends the next pointer event.
-    fn translate(&mut self, i: usize, action: &mut Action) {
-        match action {
-            Action::Resize { width, height, .. } => {
-                self.viewport = ((*width).clamp(120, 1920), (*height).clamp(64, 1440));
-                self.views[i].size = self.viewport;
+    // The last visible viewer to resize drives CSS layout. Preserve detail for
+    // every visible Retina viewer, even if a 1x device just joined.
+    fn view(&mut self) -> Work {
+        let mut size = None;
+        let mut order = 0;
+        let mut scale = 1;
+        for v in &self.views {
+            if v.visible
+                && let Some((w, h, dpi)) = v.size
+            {
+                if v.resized > order {
+                    size = Some((w, h));
+                    order = v.resized;
+                }
+                scale = scale.max(dpi);
             }
-            Action::Pointer { x, y, .. } => {
-                let (w, h) = self.views[i].size;
-                let scale = |v: u16, from: u16, to: u16| {
-                    (u32::from(v.min(from)) * u32::from(to) / u32::from(from)) as u16
-                };
-                *x = scale(*x, w, self.viewport.0);
-                *y = scale(*y, h, self.viewport.1);
-            }
-            _ => {}
+        }
+        Work::View(size.map(|(w, h)| {
+            self.viewport = (w, h);
+            (w, h, scale)
+        }))
+    }
+    fn translate(&self, i: usize, action: &mut Action) {
+        if let Action::Pointer { x, y, .. } = action
+            && let Some((w, h, _)) = self.views[i].size
+        {
+            let scale = |v: u16, from: u16, to: u16| {
+                (u32::from(v.min(from)) * u32::from(to) / u32::from(from)) as u16
+            };
+            *x = scale(*x, w, self.viewport.0);
+            *y = scale(*y, h, self.viewport.1);
         }
     }
     pub(super) fn stopped(&self) -> bool {
@@ -171,6 +190,22 @@ impl Hub {
                                 view.frame.send_replace(self.frame.clone());
                             }
                         }
+                        Some((
+                            i,
+                            Some(Action::Resize {
+                                width,
+                                height,
+                                scale,
+                            }),
+                        )) => {
+                            self.order += 1;
+                            self.views[i].resized = self.order;
+                            self.views[i].size = Some((
+                                width.clamp(120, 1920),
+                                height.clamp(64, 1440),
+                                scale.clamp(1, 2),
+                            ));
+                        }
                         Some((i, Some(mut action))) => {
                             self.translate(i, &mut action);
                             let len = self.views.len();
@@ -180,9 +215,7 @@ impl Hub {
                     }
                 }
             }
-            Ready(Some(Work::Input(Action::Visible {
-                visible: self.views.iter().any(|v| v.visible),
-            })))
+            Ready(Some(self.view()))
         })
         .await
     }

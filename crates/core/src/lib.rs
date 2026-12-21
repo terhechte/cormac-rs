@@ -920,6 +920,9 @@ pub struct Chat {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
 pub struct Snapshot {
+    /// Negotiated on the initial snapshot so older v3 hosts keep working.
+    #[serde(default)]
+    pub heartbeat: bool,
     pub workspace: Workspace,
     pub chats: BTreeMap<Id, Chat>,
     pub errors: BTreeMap<Id, String>,

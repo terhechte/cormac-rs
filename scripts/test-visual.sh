@@ -9,7 +9,7 @@ out=$(mktemp -d Build/visual/run.XXXXXX)
 echo "Visual artifacts: $PWD/$out"
 cargo run --locked -p cormac-ui --example minimap -- "$PWD/$out"
 failed=0
-for name in all pending current; do
+for name in workspace all pending current; do
     image="$out/$name.png"
     [ "$(magick identify -format '%wx%h' "$image")" = 1320x840 ]
     [ "$(magick identify -format '%k' "$image")" -gt 100 ] || { echo "$name is blank"; exit 1; }

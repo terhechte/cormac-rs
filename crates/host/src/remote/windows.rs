@@ -61,6 +61,9 @@ pub(super) fn spawn(
         .creation_flags(0x08000000) // CREATE_NO_WINDOW
         .args([
             "--headless",
+            // The headless compositor otherwise produces 1x frames even
+            // when the page itself reports devicePixelRatio == 2.
+            "--force-device-scale-factor=2",
             "--no-first-run",
             "--no-default-browser-check",
             "--disable-background-networking",

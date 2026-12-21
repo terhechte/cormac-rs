@@ -2,7 +2,7 @@
 // for reconnects, never in cookies, persistent storage, HTTP paths or logs.
 import { mobile } from "./mobile.js";
 import { browsers } from "./browser.js";
-import { paired, forget, scanCode, stopCamera, Remote, initialize } from "./pair.js";
+import { heartbeat, paired, forget, scanCode, stopCamera, Remote, initialize } from "./pair.js";
 
 if (window.top !== window.self) throw new Error("Open Cormac in a separate tab.");
 let key = location.hash.slice(1);
@@ -17,7 +17,7 @@ const workspace = document.querySelector("#workspace");
 const canvas = document.querySelector("canvas");
 const form = document.querySelector("form");
 const field = document.querySelector("input");
-let socket, retry, started = false, active = 0, serial = 0, delay = 500;
+let monitor, socket, retry, started = false, active = 0, serial = 0, delay = 500;
 let inbox = [], queued = 0;
 
 function show(message, login = false, busy = true) {
@@ -34,6 +34,8 @@ function show(message, login = false, busy = true) {
 }
 
 function reset() {
+    monitor?.stop();
+    monitor = null;
     clearTimeout(retry);
     const old = socket;
     socket = null;
@@ -81,9 +83,14 @@ globalThis.Cormac = {
     },
     submit: transmit,
     write: transmit,
-    connected() {
+    connected(checkConnection) {
         if (cover.hidden) return;
         delay = 500;
+        if (checkConnection) monitor = heartbeat(socket, () => {
+            reset();
+            show("The host stopped responding. Reconnecting…");
+            retry = setTimeout(connect, delay);
+        });
         cover.hidden = true;
         workspace.inert = false;
         canvas.focus();
@@ -101,6 +108,8 @@ function connect() {
     ws.binaryType = "arraybuffer";
     ws.onmessage = ({ data }) => {
         if (socket !== ws) return;
+        monitor?.received();
+        if (data === "pong") return;
         if (!active) active = ++serial;
         queued += size(data);
         if (queued > 256 * 1024 * 1024 || inbox.length >= 4096) {

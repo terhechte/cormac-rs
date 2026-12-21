@@ -121,6 +121,7 @@ async fn private_web_client_shares_a_live_session_and_can_be_revoked() {
         let initial: serde_json::Value = serde_json::from_str(client.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
         assert_eq!(initial["Snapshot"][0], WIRE_VERSION);
         let mut state: Snapshot = serde_json::from_value(initial["Snapshot"][1].clone()).unwrap();
+        assert!(state.heartbeat);
         let mut sequence = 0;
         let replay = client.next().await.unwrap().unwrap();
         let frame = TerminalFrame::decode(&replay.into_data()).unwrap();
@@ -129,6 +130,15 @@ async fn private_web_client_shares_a_live_session_and_can_be_revoked() {
             matches!(frame.op,TerminalOp::Restore(80,24,data) if data.windows(8).any(|s|s==b"REPLAYOK"))
         );
 
+        client.send(Message::Text("ping".into())).await.unwrap();
+        loop {
+            if let Message::Text(text)=client.next().await.unwrap().unwrap(){
+                if text=="pong"{break}
+                let packet:serde_json::Value=serde_json::from_str(&text).unwrap();
+                let delta: Delta = serde_json::from_value(packet["Delta"].clone()).unwrap();
+                assert!(delta.apply(&mut sequence,&mut state));
+            }
+        }
         let req = Request {
             version: VERSION,
             id: 1,
@@ -237,16 +247,21 @@ async fn exercise_host_browser() {
     {
         use cormac_core::browser::{Action, Output};
         let mut channel = local.desktop_browser(pane).unwrap();
+        let dimensions = |bytes: Vec<u8>| {
+            image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Jpeg)
+                .into_dimensions()
+                .unwrap()
+        };
         channel.send(Action::Resize {
-            width: 640,
-            height: 480,
+            width: 1100,
+            height: 840,
             scale: 2,
         });
         channel.send(Action::Navigate { url: url.clone() });
         let (mut ready, mut frame) = (false, false);
         while !(ready && frame) {
             match channel.poll() {
-                Some(Output::Frame(bytes)) => frame = bytes.starts_with(&[0xff, 0xd8]),
+                Some(Output::Frame(bytes)) => frame = dimensions(bytes) == (2200, 1680),
                 Some(Output::Page { url: current, .. }) => {
                     ready = current == format!("{url}#ready")
                 }
@@ -254,6 +269,48 @@ async fn exercise_host_browser() {
                 None => sleep(Duration::from_millis(10)).await,
             }
         }
+        let wait_frame = async |channel: &mut dyn browser::Channel, expected: (u32, u32)| {
+            let mut last = None;
+            let result = timeout(Duration::from_secs(4), async {
+                loop {
+                    match channel.poll() {
+                        Some(Output::Frame(bytes)) => {
+                            last = Some(dimensions(bytes));
+                            if last == Some(expected) {
+                                break;
+                            }
+                        }
+                        Some(Output::Error(e)) => panic!("Browser failed: {e}"),
+                        _ => sleep(Duration::from_millis(10)).await,
+                    }
+                }
+            })
+            .await;
+            assert!(result.is_ok(), "expected {expected:?}, saw {last:?}");
+            eprintln!("Verified {} × {} stream", expected.0, expected.1);
+        };
+        // Changing monitors must work even when CSS dimensions do not change.
+        for scale in [1u8, 2] {
+            channel.send(Action::Resize {
+                width: 1100,
+                height: 840,
+                scale,
+            });
+            wait_frame(
+                &mut *channel,
+                (1100 * u32::from(scale), 840 * u32::from(scale)),
+            )
+            .await;
+        }
+        let spectator = local.desktop_browser(pane).unwrap();
+        spectator.send(Action::Resize {
+            width: 640,
+            height: 480,
+            scale: 1,
+        });
+        wait_frame(&mut *channel, (1280, 960)).await;
+        drop(spectator);
+        wait_frame(&mut *channel, (2200, 1680)).await;
     }
     eprintln!("Desktop Chromium returned a frame and navigation state");
     let mut ws = connect_async(req.clone()).await.unwrap().0;

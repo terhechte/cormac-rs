@@ -143,6 +143,10 @@ class Page {
         installInput(this);
         this.resize = new ResizeObserver(() => this.measure());
         this.resize.observe(this.stage);
+        // Browser zoom and changing monitors can change devicePixelRatio
+        // without changing the pane's logical dimensions.
+        this.displayChanged = () => { if (this.visible) this.measure(); };
+        window.addEventListener("resize", this.displayChanged);
     }
 
     activate() {
@@ -295,7 +299,7 @@ class Page {
         if (!this.stage.clientWidth || !this.stage.clientHeight) return;
         this.width = Math.min(1920, Math.max(120, this.stage.clientWidth));
         this.height = Math.min(1440, Math.max(64, this.stage.clientHeight));
-        this.send({type:"resize", width:this.width, height:this.height});
+        this.send({type:"resize", width:this.width, height:this.height, scale:devicePixelRatio >= 1.5 ? 2 : 1});
     }
 
     visibility() {
@@ -303,7 +307,10 @@ class Page {
         if (this.visible === visible) return;
         this.visible = visible;
         this.send({type:"visible", visible});
-        if (visible && !this.failed) this.resume();
+        if (visible && !this.failed) {
+            if (this.socket) this.measure();
+            else this.resume();
+        }
     }
 
     resume() {
@@ -378,6 +385,7 @@ class Page {
 
     destroy() {
         this.disconnect();
+        window.removeEventListener("resize", this.displayChanged);
         this.resize.disconnect();
         this.root.remove();
     }

@@ -24,8 +24,41 @@ impl Pages {
         self.0.iter().map(|(id, p)| (*id, p.state.clone()))
     }
 }
+// Retina frames can contain over ten million pixels. Decoding must not
+// block Bevy's input/render loop or build a backlog while the window sleeps.
+struct Decoder {
+    frames: async_channel::Sender<Vec<u8>>,
+    images: async_channel::Receiver<Image>,
+}
+impl Decoder {
+    fn new() -> std::io::Result<Self> {
+        let (frames, incoming) = async_channel::bounded::<Vec<u8>>(1);
+        let (ready, images) = async_channel::bounded(1);
+        std::thread::Builder::new()
+            .name("browser-jpeg".into())
+            .spawn(move || {
+                while let Ok(bytes) = incoming.recv_blocking() {
+                    let Ok(decoded) =
+                        image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg)
+                    else {
+                        continue;
+                    };
+                    let texture = images::texture(
+                        decoded.width(),
+                        decoded.height(),
+                        decoded.into_rgba8().into_raw(),
+                    );
+                    if ready.force_send(texture).is_err() {
+                        break;
+                    }
+                }
+            })?;
+        Ok(Self { frames, images })
+    }
+}
 struct Page {
     link: Box<dyn Channel>,
+    decoder: Option<Decoder>,
     state: DesktopPage,
     url: String,
     size: Option<(u16, u16, u8)>,
@@ -34,6 +67,7 @@ struct Page {
     entity: Entity,
     failed: bool,
     last_cursor: Option<Vec2>,
+    bounds: Option<Rect>,
 }
 impl Page {
     fn show(&mut self, area: Option<Rect>, scale: u8) {
@@ -127,7 +161,7 @@ fn update(
             .positions
             .get(&id)
             .copied()
-            .filter(|_| v.overlay.is_none());
+            .filter(|_| window.visible && v.overlay.is_none());
         if let std::collections::hash_map::Entry::Vacant(slot) = pages.0.entry(id) {
             if area.is_none() || url.is_empty() {
                 continue;
@@ -150,12 +184,14 @@ fn update(
                 entity,
                 texture,
                 link,
+                decoder: None,
                 state: default(),
                 size: None,
                 profile,
                 url: String::new(),
                 failed: false,
                 last_cursor: None,
+                bounds: None,
             });
         }
         let page = pages.0.get_mut(&id).unwrap();
@@ -197,28 +233,41 @@ fn update(
                 }
             }
         }
-        if let Some(bytes) = frame
-            && let Ok(decoded) =
-                image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg)
-        {
-            let next = images::texture(
-                decoded.width(),
-                decoded.height(),
-                decoded.into_rgba8().into_raw(),
-            );
-            if let Some(mut texture) = assets.get_mut(&page.texture) {
-                *texture = next
+        if area.is_none() || page.failed {
+            page.decoder = None;
+        } else {
+            if let Some(bytes) = frame {
+                if page.decoder.is_none() {
+                    match Decoder::new() {
+                        Ok(decoder) => page.decoder = Some(decoder),
+                        Err(error) => {
+                            page.failed = true;
+                            v.error(error.to_string());
+                        }
+                    }
+                }
+                if let Some(decoder) = &page.decoder {
+                    let _ = decoder.frames.force_send(bytes);
+                }
             }
-            page.state.loading = false;
+            if let Some(decoder) = &page.decoder
+                && let Ok(next) = decoder.images.try_recv()
+            {
+                if let Some(mut texture) = assets.get_mut(&page.texture) {
+                    *texture = next
+                }
+                page.state.loading = false;
+            }
         }
-        let node = area
-            .filter(|_| !page.failed)
-            .map(draw::bounds)
-            .unwrap_or_else(|| Node {
+        let bounds = area.filter(|_| !page.failed);
+        if bounds != page.bounds {
+            page.bounds = bounds;
+            let node = bounds.map(draw::bounds).unwrap_or_else(|| Node {
                 display: Display::None,
                 ..default()
             });
-        commands.entity(page.entity).insert(node);
+            commands.entity(page.entity).insert(node);
+        }
         #[cfg(not(all(target_os = "macos", not(feature = "portable"))))]
         metadata.insert(id, page.state.clone());
     }

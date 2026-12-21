@@ -61,6 +61,9 @@ pub(super) fn spawn(profile: super::Profile) -> Result<(Process, UnixStream, Uni
     command
         .args([
             "--headless",
+            // The headless compositor otherwise produces 1x frames even
+            // when the page itself reports devicePixelRatio == 2.
+            "--force-device-scale-factor=2",
             "--no-first-run",
             "--no-default-browser-check",
             "--disable-background-networking",

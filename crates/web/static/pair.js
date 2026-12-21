@@ -195,3 +195,45 @@ class Stream {
         this.onclose?.({code});
     }
 }
+
+// A suspended tab or a sleeping laptop can retain an apparently open socket.
+// Probe on wake and only reconnect after a fresh, unanswered foreground probe.
+export function heartbeat(socket, lost, clock = window, page = document) {
+    let timer, pending = false, stopped = false;
+    function schedule(callback, ms) {
+        clock.clearTimeout(timer);
+        if (!stopped && !page.hidden) timer = clock.setTimeout(callback, ms);
+    }
+    function received() {
+        pending = false;
+        schedule(probe, 20000);
+    }
+    function probe() {
+        if (stopped || page.hidden) return;
+        const sent = clock.Date.now();
+        pending = true;
+        schedule(() => {
+            if (!pending || stopped || page.hidden) return;
+            // Do not count time asleep against the host.
+            if (clock.Date.now() - sent > 30000) return probe();
+            stop();
+            lost();
+        }, 15000);
+        if (socket.readyState === 1) socket.send("ping");
+    }
+    function wake() {
+        clock.clearTimeout(timer);
+        pending = false;
+        if (!page.hidden) probe();
+    }
+    function stop() {
+        stopped = true;
+        clock.clearTimeout(timer);
+        page.removeEventListener("visibilitychange", wake);
+        clock.removeEventListener("online", wake);
+    }
+    page.addEventListener("visibilitychange", wake);
+    clock.addEventListener("online", wake);
+    received();
+    return {received, stop};
+}

@@ -128,6 +128,47 @@ impl Streams {
         .expect("terminal checkpoint worker")
     }
 }
+// The local GUI can be suspended independently from the host. Once its
+// FIFO fills, retain one event as a probe for free capacity. Continue parsing
+// and broadcasting live PTY data. Only serialize a checkpoint after the
+// probe succeeds, then resume deltas strictly after that checkpoint.
+#[derive(Default)]
+struct Mirror {
+    pending: Option<ShellEvent>,
+    skipped: bool,
+}
+impl Mirror {
+    fn push(&mut self, event: ShellEvent) {
+        if self.pending.is_some() {
+            self.skipped = true
+        } else {
+            self.pending = Some(event)
+        }
+    }
+    fn flush(
+        &mut self,
+        output: &mpsc::SyncSender<io::Result<ShellEvent>>,
+        screen: &Mutex<Screen>,
+    ) -> Result<bool, ()> {
+        let mut sent = false;
+        while let Some(event) = self.pending.take() {
+            match output.try_send(Ok(event)) {
+                Ok(()) => {
+                    sent = true;
+                    if std::mem::take(&mut self.skipped) {
+                        self.pending = Some(screen.lock().unwrap().restore());
+                    }
+                }
+                Err(TrySendError::Full(Ok(event))) => {
+                    self.pending = Some(event);
+                    break;
+                }
+                Err(_) => return Err(()),
+            }
+        }
+        Ok(sent)
+    }
+}
 pub fn spawn(
     id: Id,
     root: &Path,
@@ -145,7 +186,7 @@ pub fn spawn(
         .name(format!("terminal-{id}"))
         .spawn(move || {
             let screen = frames.register(id);
-            let mut pending = None;
+            let mut mirror = Mirror::default();
             let mut queued = VecDeque::new();
             let mut local_size = None;
             let mut active_size = Some((80, 24).into());
@@ -153,6 +194,7 @@ pub fn spawn(
             let mut end = None;
             while !cancelled.load(Ordering::Acquire) {
                 let mut active = false;
+                let mut resized = false;
                 // Restore the Mac grid when typing switches back from the browser.
                 if queued.is_empty() {
                     if let Ok(request) = requests.try_recv() {
@@ -187,10 +229,7 @@ pub fn spawn(
                         }
                     }
                 }
-                // A geometry change cannot overtake already-read bytes in the UI queue.
-                if pending.is_none()
-                    && let Some(request) = queued.pop_front()
-                {
+                if let Some(request) = queued.pop_front() {
                     if let ShellRequest::Resize(size) = request
                         && active_size == Some(size)
                     {
@@ -211,19 +250,14 @@ pub fn spawn(
                                 active_size = Some(size);
                                 let event = ShellEvent::Resize(size);
                                 frames.publish(id, &screen, &event);
-                                pending = Some(Ok(event));
+                                mirror.push(event);
+                                resized = true;
                             }
                             active = true;
                         }
                     }
                 }
-                if pending.is_none() {
-                    if let Some(error) = end.take() {
-                        let e: io::Error = error;
-                        exit(e.to_string());
-                        let _ = output.try_send(Err(e));
-                        break;
-                    }
+                if end.is_none() && !resized {
                     match native.try_read() {
                         Ok(Some(mut data)) => {
                             // macOS may split one write into hundreds of tiny reads.
@@ -239,6 +273,7 @@ pub fn spawn(
                                     }
                                 }
                             }
+                            active = true;
                             let event = ShellEvent::Output(data);
                             frames.publish(id, &screen, &event);
                             let replies = screen.lock().unwrap().take_replies();
@@ -246,23 +281,23 @@ pub fn spawn(
                                 // A device response is not a change of active typist.
                                 queued.push_back(ShellRequest::Input(replies));
                             }
-                            pending = Some(Ok(event));
+                            mirror.push(event);
                         }
                         Ok(None) => {}
-                        Err(e) => {
-                            exit(e.to_string());
-                            let _ = output.try_send(Err(e));
-                            break;
-                        }
+                        Err(e) => end = Some(e),
                     }
                 }
-                if let Some(data) = pending.take() {
-                    match output.try_send(data) {
-                        Err(TrySendError::Full(data)) => pending = Some(data),
-                        Err(TrySendError::Disconnected(_)) => break,
-                        Ok(()) => {
-                            active = true;
-                        }
+                match mirror.flush(&output, &screen) {
+                    Ok(sent) => active |= sent,
+                    Err(()) => break,
+                }
+                if let Some(error) = end.take() {
+                    if mirror.pending.is_some() {
+                        end = Some(error)
+                    } else {
+                        exit(error.to_string());
+                        let _ = output.try_send(Err(error));
+                        break;
                     }
                 }
                 if !active {
@@ -288,6 +323,33 @@ pub fn spawn(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn paused_desktop_restores_geometry_then_continues_with_live_bytes() {
+        let mut mirror = Mirror::default();
+        let screen = Mutex::new(Screen::new());
+        let (output, rx) = mpsc::sync_channel(1);
+        for event in [
+            ShellEvent::Output(b"first".to_vec()),
+            ShellEvent::Resize((92, 35).into()),
+            ShellEvent::Output(b" two".to_vec()),
+            ShellEvent::Output(b" three".to_vec()),
+        ] {
+            screen.lock().unwrap().apply(&event);
+            mirror.push(event);
+            mirror.flush(&output, &screen).unwrap();
+        }
+        let recv = || rx.try_recv().unwrap().unwrap();
+        assert!(matches!(recv(),ShellEvent::Output(b) if b==b"first"));
+        mirror.flush(&output, &screen).unwrap();
+        assert!(matches!(recv(), ShellEvent::Resize(size) if size.width==92));
+        mirror.flush(&output, &screen).unwrap();
+        assert!(
+            matches!(recv(),ShellEvent::Restore(size,b) if size.width==92 && size.height==35 && String::from_utf8_lossy(&b).contains("two three"))
+        );
+        mirror.push(ShellEvent::Output(b"next".to_vec()));
+        mirror.flush(&output, &screen).unwrap();
+        assert!(matches!(recv(),ShellEvent::Output(b) if b==b"next"));
+    }
     #[tokio::test]
     async fn checkpoints_end_exactly_where_live_output_begins() {
         let streams = Streams::new();

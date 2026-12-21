@@ -20,7 +20,7 @@ extern "C" {
     #[wasm_bindgen(js_namespace = Cormac)]
     fn write(bytes: &[u8]) -> bool;
     #[wasm_bindgen(js_namespace = Cormac)]
-    fn connected();
+    fn connected(heartbeat: bool);
     #[wasm_bindgen(js_namespace = Cormac)]
     fn resync();
     #[wasm_bindgen(js_namespace = Cormac)]
@@ -165,10 +165,11 @@ impl Client for Browser {
             if let Some(text) = msg.as_string() {
                 match serde_json::from_str::<Packet>(&text) {
                     Ok(Packet::Snapshot(WIRE_VERSION, s)) if self.state.is_none() => {
+                        let heartbeat = s.heartbeat;
                         self.state = Some(s);
                         changed = true;
                         layout = true;
-                        connected();
+                        connected(heartbeat);
                     }
                     Ok(Packet::Delta(delta)) => {
                         layout |= delta.workspace.is_some();

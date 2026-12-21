@@ -74,7 +74,24 @@ impl Screen {
         self.grid
             .format(FormatOptions::plain().with_scrollback(true))
     }
+    pub fn restore(&self) -> ShellEvent {
+        ShellEvent::Restore(
+            (self.grid.columns() as u16, self.grid.screen_lines() as u16).into(),
+            self.snapshot(),
+        )
+    }
     pub fn checkpoint(&self, pane: Id) -> TerminalFrame {
+        TerminalFrame {
+            pane,
+            sequence: self.sequence,
+            op: TerminalOp::Restore(
+                self.grid.columns() as u16,
+                self.grid.screen_lines() as u16,
+                self.snapshot(),
+            ),
+        }
+    }
+    fn snapshot(&self) -> Vec<u8> {
         let mut bytes = Vec::new();
         // Fall back to both screens without older history for style-heavy logs.
         // Never truncate an encoded screen in the middle of a control sequence.
@@ -89,15 +106,7 @@ impl Screen {
                 .into_bytes();
         }
         bytes.extend_from_slice(&self.partial);
-        TerminalFrame {
-            pane,
-            sequence: self.sequence,
-            op: TerminalOp::Restore(
-                self.grid.columns() as u16,
-                self.grid.screen_lines() as u16,
-                bytes,
-            ),
-        }
+        bytes
     }
 }
 

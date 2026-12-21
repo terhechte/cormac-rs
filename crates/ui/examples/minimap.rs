@@ -199,8 +199,9 @@ fn main() {
                 35 => key(KeyCode::Digit1, Key::Character("1".into()), Pressed, "1"),
                 74 => key(KeyCode::KeyA, Key::Character("a".into()), Pressed, "a"),
                 103 => key(KeyCode::Escape, Key::Escape, Pressed, ""),
-                63 | 95 | 142 => {
+                18 | 63 | 95 | 142 => {
                     let name = match *frame {
+                        18 => "workspace",
                         63 => "all",
                         95 => "pending",
                         _ => "current",

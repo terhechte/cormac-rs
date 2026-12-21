@@ -16,6 +16,7 @@ struct Renderer<W, R> {
     current: usize,
     size: (u16, u16),
     visible: bool,
+    scale: u8,
 }
 
 impl<W: AsyncWrite + Unpin, R: AsyncRead + Unpin> Renderer<W, R> {
@@ -30,6 +31,7 @@ impl<W: AsyncWrite + Unpin, R: AsyncRead + Unpin> Renderer<W, R> {
             current: 0,
             size: (880, 640),
             visible: false,
+            scale: 0,
         }
     }
 
@@ -114,13 +116,43 @@ impl<W: AsyncWrite + Unpin, R: AsyncRead + Unpin> Renderer<W, R> {
         if self.visible {
             self.send(
                 "Page.startScreencast",
-                json!({"format":"jpeg","quality":84,"everyNthFrame":1}),
+                json!({"format":"jpeg","quality":90,"everyNthFrame":1,"maxWidth": self.size.0*self.scale as u16,"maxHeight": self.size.1*self.scale as u16}),
             )
             .await?;
         } else {
             self.send("Page.stopScreencast", json!({})).await?;
         }
         Ok(())
+    }
+
+    async fn view(&mut self, view: Option<(u16, u16, u8)>) -> Result<()> {
+        let Some((width, height, scale)) = view else {
+            if self.visible {
+                self.visible = false;
+                self.stream().await?;
+            }
+            return Ok(());
+        };
+        if self.visible && (self.size, self.scale) == ((width, height), scale) {
+            return Ok(());
+        }
+        // CDP fixes the capture bounds when a screencast starts. Restart it
+        // after changing the emulated viewport, including scale-only changes.
+        if self.visible {
+            self.visible = false;
+            self.stream().await?;
+        }
+        self.size = (width, height);
+        self.scale = scale;
+        self.send(
+            "Emulation.setDeviceMetricsOverride",
+            json!({
+                "width":width,"height":height,"deviceScaleFactor":scale,"mobile":false
+            }),
+        )
+        .await?;
+        self.visible = true;
+        self.stream().await
     }
 
     async fn action(&mut self, action: Action) -> Result<()> {
@@ -138,30 +170,8 @@ impl<W: AsyncWrite + Unpin, R: AsyncRead + Unpin> Renderer<W, R> {
                 };
                 ("Page.navigateToHistoryEntry", json!({"entryId":id}))
             }
-            Action::Visible { visible } => {
-                if visible == self.visible {
-                    return Ok(());
-                }
-                self.visible = visible;
-                return self.stream().await;
-            }
-            Action::Resize {
-                width,
-                height,
-                scale,
-            } => {
-                self.size = (width.clamp(120, 1920), height.clamp(64, 1440));
-                let factor = if scale >= 2 && self.size.0 <= 960 && self.size.1 <= 800 {
-                    2
-                } else {
-                    1
-                };
-                (
-                    "Emulation.setDeviceMetricsOverride",
-                    json!({
-                        "width":self.size.0,"height":self.size.1,"deviceScaleFactor":factor,"mobile":false
-                    }),
-                )
+            Action::Visible { .. } | Action::Resize { .. } => {
+                unreachable!("viewer geometry is combined by the hub")
             }
             Action::Paste { text } => ("Input.insertText", json!({"text":text})),
             Action::Pointer {
@@ -355,6 +365,7 @@ pub(super) async fn run(
                     return Ok(())
                 }
                 Some(Work::Navigate(url))=>browser.action(Action::Navigate{url}).await?,
+                Some(Work::View(view))=>browser.view(view).await?,
                 Some(Work::Input(action))=>browser.action(action).await?,
                 Some(Work::Local(op,reply))=>{
                     if reply.is_closed(){continue}
