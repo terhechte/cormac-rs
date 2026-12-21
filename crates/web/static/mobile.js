@@ -63,6 +63,12 @@ export function mobile(canvas, workspace) {
         else if (value !== " ") push({text:value.startsWith(" ") ? value.slice(1) : value});
         reset();
     }
+    input.addEventListener("paste", e => {
+        if (target.kind !== "terminal" || !e.clipboardData) return;
+        e.preventDefault();
+        push({paste:e.clipboardData.getData("text/plain")});
+        reset();
+    });
     input.addEventListener("input",commit);
     input.addEventListener("beforeinput",e=>{
         if (composing || e.isComposing) return;

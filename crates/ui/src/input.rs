@@ -114,6 +114,7 @@ pub(super) fn shortcut(
         "⇧⌘L" => Some(("Web browser", "⌘T")),
         "⇧⌘F" => Some(("File browser", "⌥⌘F")),
         "⌘/" => Some(("Shortcuts", "⌘?")),
+        "⇧⌘=" => Some(("Larger terminal text", "⌘=")),
         _ => None,
     };
     menus::catalog(v)
@@ -123,6 +124,7 @@ pub(super) fn shortcut(
             binding == chord || alias == Some((*name, binding))
         })
         .map(|(_, _, a)| a)
+        .filter(|action| !matches!(action, TerminalTask(_)) || terminal::eligible(v))
 }
 pub fn keys(
     mut events: MessageReader<KeyboardInput>,
@@ -130,7 +132,7 @@ pub fn keys(
     mut view: ResMut<View>,
     mut port: ResMut<Port>,
     mut exit: MessageWriter<AppExit>,
-    terms: Query<(&Panel, &Terminal)>,
+    terms: Query<(Entity, &Panel, &Terminal)>,
     _main: bevy::ecs::system::NonSendMarker,
 ) {
     use KeyCode::*;
@@ -146,7 +148,9 @@ pub fn keys(
             }
             Some(Ok(text)) => {
                 if let Some(o) = &v.overlay {
-                    if matches!(o, Settings) && v.preferences.color.is_some() {
+                    if matches!(o, TerminalFind(_)) {
+                        terminal::append(v, &text);
+                    } else if matches!(o, Settings) && v.preferences.color.is_some() {
                         v.input = text;
                         v.dirty = true;
                     } else if matches!(
@@ -170,8 +174,8 @@ pub fn keys(
                             v.search_delay = Some(0.12)
                         }
                     }
-                } else if let Some((_, term)) = terms.iter().find(|(p, _)| p.0 == id) {
-                    term.paste(&text)
+                } else if let Some((entity, _, term)) = terms.iter().find(|(_, p, _)| p.0 == id) {
+                    terminal::paste(v, entity, term, text)
                 } else {
                     v.files.paste(id, &text)
                 }
@@ -196,7 +200,8 @@ pub fn keys(
             (cmd, ctrl, shift)
         };
         #[cfg(target_arch = "wasm32")]
-        if (cmd || ctrl && shift)
+        if !v.typing
+            && (cmd || ctrl && shift)
             && k == KeyV
             && v.preferences.recording.is_none()
             && (v.overlay.is_some() || !v.state.chats.contains_key(&v.active()))
@@ -221,6 +226,49 @@ pub fn keys(
             v.restore = true;
             if k == Escape || matches!(shortcut(v, k, cmd, ctrl, shift, alt), Some(Show(Map(..)))) {
                 action = Some(Dismiss)
+            } else if matches!(o, ReviewPaste(_)) {
+                match k {
+                    KeyCode::Tab | ArrowLeft | ArrowRight => v.choice = 1 - v.choice.min(1),
+                    Enter | NumpadEnter if !e.repeat => {
+                        action = Some(if v.choice == 0 {
+                            Dismiss
+                        } else {
+                            TerminalTask(terminal::Task::Paste)
+                        });
+                    }
+                    ArrowUp | PageUp => {
+                        v.skip = v.skip.saturating_sub(if k == PageUp { 6 } else { 1 })
+                    }
+                    ArrowDown | PageDown => v.skip += if k == PageDown { 6 } else { 1 },
+                    _ => {}
+                }
+                v.dirty = true;
+            } else if matches!(o, TerminalFind(_)) {
+                if matches!(k, Enter | NumpadEnter | ArrowUp | ArrowDown)
+                    || k == KeyG && (cmd || ctrl && shift)
+                {
+                    let backwards = k == ArrowUp || shift && !ctrl && k != ArrowDown;
+                    action = Some(TerminalTask(terminal::Task::Step(if backwards {
+                        -1
+                    } else {
+                        1
+                    })));
+                } else if cmd && k == KeyA {
+                    action = Some(TerminalTask(terminal::Task::Clear));
+                } else if cmd && k == KeyV {
+                    terminal::append(v, &paste());
+                } else if cmd && k == KeyC {
+                    copy(v.input.clone());
+                } else if k == Backspace {
+                    v.input.pop();
+                    v.terminal.refresh = 0.;
+                    v.dirty = true;
+                } else if !cmd
+                    && !ctrl
+                    && let Some(s) = &e.text
+                {
+                    terminal::append(v, s);
+                }
             } else if let Map(project, card) = o {
                 if !e.repeat {
                     action = map_key(v, project, card, e)
@@ -307,15 +355,31 @@ pub fn keys(
                 action = Some(a)
             }
             v.restore = true
-        } else if cmd && let Some((_, t)) = terms.iter().find(|(p, _)| p.0 == v.active()) {
-            if k == KeyC {
+        } else if !ctrl
+            && !alt
+            && (cmd || shift)
+            && let Some((entity, _, t)) = terms.iter().find(|(_, p, _)| p.0 == v.active())
+        {
+            if shift && !cmd && matches!(k, PageUp | PageDown | Home | End)
+                || cmd && !shift && matches!(k, ArrowUp | ArrowDown)
+            {
+                let page = t.page_size();
+                t.scroll(match k {
+                    Home | ArrowUp => t.history_size() as i32,
+                    End | ArrowDown => -i32::MAX,
+                    PageUp => page,
+                    _ => -page,
+                });
+                v.restore = true;
+            }
+            if cmd && k == KeyC {
                 if let Some(s) = t.selection_text() {
                     copy(s)
                 }
                 v.restore = true
             }
-            if k == KeyV {
-                t.paste(&paste());
+            if cmd && k == KeyV {
+                terminal::paste(v, entity, t, paste());
                 v.restore = true
             }
         } else if k == Escape && !v.toast.is_empty() {
@@ -345,9 +409,27 @@ fn cell(r: Rect, pos: Vec2, grid: &TerminalGrid) -> (u16, u16) {
         (p.y * size.height as f32) as u16,
     )
 }
+#[derive(Default)]
+pub(super) struct Clicks {
+    last: Option<(Id, Vec2, f64, u8)>,
+}
+impl Clicks {
+    fn press(&mut self, id: Id, pos: Vec2, now: f64) -> u8 {
+        let count = self
+            .last
+            .filter(|(pane, point, when, count)| {
+                *pane == id && pos.distance(*point) < 5. && now - when < 0.4 && *count < 3
+            })
+            .map_or(1, |(_, _, _, count)| count + 1);
+        self.last = Some((id, pos, now, count));
+        count
+    }
+}
 #[allow(clippy::too_many_arguments)]
 pub fn pointer(
     mut events: MessageReader<MouseWheel>,
+    time: Res<Time<Real>>,
+    mut clicks: Local<Clicks>,
     buttons: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
     mut w: Single<&mut Window>,
@@ -384,7 +466,19 @@ pub fn pointer(
             1.
         };
         if let Some(o) = &v.overlay {
+            if let TerminalFind(id) = o {
+                if let Some((_, t, _, _)) = terms.iter().find(|(p, _, _, _)| p.0 == *id) {
+                    v.wheel += e.y * scale / 16.;
+                    let lines = v.wheel.trunc() as i32;
+                    v.wheel -= lines as f32;
+                    if lines != 0 {
+                        t.scroll(lines);
+                    }
+                }
+                continue;
+            }
             let max = match o {
+                ReviewPaste(_) => usize::MAX,
                 Detail(_) | ToolDetail => draw::lines(&v.detail, v.size.x).len(),
                 Map(MapScope::Current, _) => v.current().map_or(0, |p| {
                     p.cards
@@ -478,7 +572,8 @@ pub fn pointer(
                 let content = terminal_rect(r, image.size().as_vec2());
                 if content.contains(pos) {
                     let (x, y) = cell(content, pos, g);
-                    t.pointer_down(x, y, shift);
+                    let count = clicks.press(id, pos, time.elapsed_secs_f64());
+                    t.pointer_click(x, y, shift, count);
                     v.drag = Some(SelectText(id))
                 }
             }
@@ -740,6 +835,119 @@ mod tests {
         assert!(matches!(v.overlay, Some(Map(MapScope::All(Some(1)), None))));
         v.close();
         assert_eq!(v.active(), first);
+    }
+
+    #[test]
+    fn find_on_quick_terminal_keeps_text_local_and_restores_focus() {
+        let mut v = View::default();
+        let first = v
+            .state
+            .workspace
+            .edit(Edit::Project("/tmp".into()))
+            .unwrap()
+            .unwrap();
+        v.select(first);
+        v.state.workspace.edit(Edit::Quick(v.project)).unwrap();
+        v.quick = true;
+        let quick = v.active();
+        assert_ne!(first, quick);
+        let mut app = App::new();
+        app.insert_resource(v)
+            .insert_resource(Port(Box::new(TestClient)))
+            .init_resource::<InputFocus>()
+            .init_resource::<Time>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .add_message::<KeyboardInput>()
+            .add_plugins(TerminalPlugin)
+            .add_systems(PreUpdate, (keys, terminal::sync, focus).chain());
+        let w = app
+            .world_mut()
+            .spawn(Window {
+                focused: true,
+                ..default()
+            })
+            .id();
+        let (shell, bridge) = NetworkShell::channel();
+        let panel = app
+            .world_mut()
+            .spawn((Panel(quick), Terminal::new(shell).unwrap()))
+            .id();
+        bridge
+            .output
+            .send(Ok(
+                format!("needle\r\n{}NEEDLE", "row\r\n".repeat(45)).into_bytes()
+            ))
+            .unwrap();
+        app.update();
+        let send = |app: &mut App, mut key: KeyboardInput| {
+            key.window = w;
+            app.world_mut().write_message(key);
+        };
+        let pc = cfg!(any(windows, target_os = "linux"));
+        let cmd = if pc {
+            event(KeyCode::ControlLeft, Key::Control, "")
+        } else {
+            event(KeyCode::SuperLeft, Key::Super, "")
+        };
+        let shift = event(KeyCode::ShiftLeft, Key::Shift, "");
+        send(&mut app, cmd.clone());
+        if pc {
+            send(&mut app, shift.clone());
+        }
+        send(
+            &mut app,
+            event(KeyCode::KeyG, Key::Character("g".into()), "g"),
+        );
+        if pc {
+            send(
+                &mut app,
+                KeyboardInput {
+                    state: ButtonState::Released,
+                    ..shift
+                },
+            );
+        }
+        send(
+            &mut app,
+            KeyboardInput {
+                state: ButtonState::Released,
+                ..cmd
+            },
+        );
+        send(
+            &mut app,
+            event(KeyCode::KeyN, Key::Character("n".into()), "needle"),
+        );
+        app.update();
+        let v = app.world().resource::<View>();
+        assert!(matches!(v.overlay,Some(TerminalFind(id)) if id == quick));
+        assert_eq!((v.terminal.result.current, v.terminal.result.total), (2, 2));
+        send(&mut app, event(KeyCode::Enter, Key::Enter, "\r"));
+        app.update();
+        assert_eq!(app.world().resource::<View>().terminal.result.current, 1);
+        assert!(app.world().get::<Terminal>(panel).unwrap().display_offset() > 0);
+        send(&mut app, event(KeyCode::Escape, Key::Escape, ""));
+        app.update();
+        app.update();
+        assert!(
+            bridge
+                .requests
+                .try_iter()
+                .all(|op| matches!(op, ShellRequest::Resize(_)))
+        );
+        send(
+            &mut app,
+            event(KeyCode::KeyX, Key::Character("x".into()), "x"),
+        );
+        app.update();
+        assert_eq!(
+            bridge.requests.try_recv().unwrap(),
+            ShellRequest::Input(b"x".to_vec())
+        );
+        assert_eq!(
+            app.world().get::<Terminal>(panel).unwrap().display_offset(),
+            0
+        );
     }
 
     #[test]

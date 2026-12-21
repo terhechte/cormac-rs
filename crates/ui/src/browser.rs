@@ -816,6 +816,7 @@ fn layout(
             .clone_from(&ws.settings.preferences.bindings);
         let mut keys = menus::catalog(&v)
             .into_iter()
+            .filter(|(_, _, a)| !matches!(a, Action::TerminalTask(_)))
             .map(|(name, default, _)| preferences::binding(&v, name, default).to_owned())
             .collect::<Vec<_>>();
         for (primary, alias) in [("⌥⌘F", "⇧⌘F"), ("⌘?", "⌘/")] {

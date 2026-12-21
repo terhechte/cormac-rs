@@ -59,11 +59,17 @@ pub(super) fn draw(c: &mut Canvas, v: &mut View) {
         && let Some(id) = p.quick
     {
         c.label(
-            rect(14., 52., w - 100., 42.),
+            rect(14., 52., w - 160., 42.),
             "Quick Terminal",
             Tok::AccentFg,
             14.,
             true,
+        );
+        c.button(
+            rect(w - 138., 53., 58., 40.),
+            "Find",
+            TerminalTask(terminal::Task::Find),
+            false,
         );
         c.button(rect(w - 74., 53., 68., 40.), "Hide", Quick, false);
         v.positions.insert(id, rect(6., 96., w - 12., bottom - 96.));

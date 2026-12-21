@@ -141,6 +141,17 @@ mod tests {
     use super::*;
     use crate::{Edit, load_workspace};
 
+    #[cfg(unix)]
+    #[test]
+    fn restart_releases_the_lock_even_with_a_duplicated_descriptor() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lock = lock_profile(tmp.path()).unwrap();
+        let _duplicate = lock.0.try_clone().unwrap();
+        assert!(lock_profile(tmp.path()).is_err());
+        drop(lock);
+        let _next = lock_profile(tmp.path()).unwrap();
+    }
+
     #[test]
     fn idle_workspaces_get_deferred_checkpoints() {
         let tmp = tempfile::tempdir().unwrap();

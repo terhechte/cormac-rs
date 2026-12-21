@@ -25,6 +25,7 @@ mod menus;
 #[cfg(target_arch = "wasm32")]
 mod mobile;
 mod preferences;
+mod terminal;
 mod vim;
 
 use bevy::{
@@ -105,6 +106,7 @@ struct View {
     drag: Option<Action>,
     quick_preview: Option<u16>,
     wheel: f32,
+    terminal: terminal::State,
     attachments: HashMap<Id, Vec<String>>,
     drafts: HashMap<Id, PromptRequest>,
     restore: bool,
@@ -126,6 +128,8 @@ enum Overlay {
     Palette,
     Recent,
     FileSearch,
+    TerminalFind(Id),
+    ReviewPaste(Id),
     Help,
     Picker(bool),
     Settings,
@@ -204,6 +208,7 @@ enum Action {
     Detach(Id, usize),
     Send(Command),
     History(Id),
+    TerminalTask(terminal::Task),
     Hit(usize),
     Resume(Hit),
     Page(i32),
@@ -304,6 +309,7 @@ impl View {
         self.preferences.recording = None;
         self.preferences.color = None;
         self.preferences.confirm_reset = false;
+        self.terminal.review = None;
         self.overlay = None;
         self.input.clear();
         self.dirty = true;
@@ -399,6 +405,7 @@ pub fn workspace_app(client: impl Client<Shell = NetworkShell>) -> App {
                 vim::scroll,
                 input::pointer,
                 documents::drops,
+                terminal::sync,
                 update_titles,
                 draw::layout,
                 images::update,
@@ -507,6 +514,9 @@ fn receive(
         if v.state.workspace.settings != s.workspace.settings {
             palette.set_if_neq(preferences::palette(&s.workspace.settings));
         }
+        v.terminal
+            .sizes
+            .retain(|id, _| s.workspace.parent(*id).is_some());
         v.state = s;
         if !vim::eligible(v) {
             v.vim = default();
@@ -588,7 +598,7 @@ fn sync_panels(
     v: Res<View>,
     w: Single<&Window>,
     mut panels: Query<PanelComponents<'_>>,
-    mut configs: Query<(&mut TerminalRenderConfig, &mut BackgroundColor), With<Terminal>>,
+    mut configs: Query<(&Panel, &mut TerminalRenderConfig, &mut BackgroundColor), With<Terminal>>,
     mut appearance: Local<Option<(cormac_core::Settings, TerminalRenderConfig)>>,
 ) {
     let settings = &v.state.workspace.settings;
@@ -600,9 +610,15 @@ fn sync_panels(
         *appearance = Some((settings.clone(), preferences::terminal(settings)));
     }
     let (_, style) = appearance.as_mut().unwrap();
-    style.sizing = desired;
     style.raster.scale = w.scale_factor();
-    for (mut config, mut bg) in &mut configs {
+    for (panel, mut config, mut bg) in &mut configs {
+        style.sizing = match v.terminal.sizes.get(&panel.0) {
+            Some(size) => TerminalSizing::FromFont {
+                font_size: *size as f32,
+                line_height: 1.15,
+            },
+            None => desired,
+        };
         if *config != *style {
             *config = style.clone();
         }
@@ -610,6 +626,7 @@ fn sync_panels(
             bg.0 = style.theme.background;
         }
     }
+    style.sizing = desired;
     let mut existing = HashMap::new();
     for (entity, p, mut node, chat, term) in &mut panels {
         if v.state.workspace.parent(p.0).is_none()

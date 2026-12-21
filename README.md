@@ -4,7 +4,7 @@ Cormac keeps terminals, ACP agents, file browsers, image previews and web pages 
 
 ## Run
 
-Keep the two Rust checkouts adjacent as `Rust/Cormac` and `Rust/hyperUI`. Use the matching hyperUI changes in `crates/hui-acp`, `crates/hui-design` and `src/terminal`. The workspace uses the Bevy 0.20.1 patches in hyperUI’s `third_party`. Swift Cormac and its profile are independent.
+Keep the two Rust checkouts adjacent as `Rust/Cormac` and `Rust/hyperUI`. Use the matching hyperUI changes in `crates/hui-acp`, `crates/hui-design` and `src/terminal`, including `src/terminal/search.rs`. The workspace uses the Bevy 0.20.1 patches in hyperUI’s `third_party`. Swift Cormac and its profile are independent.
 
 With the macOS command line tools and a current stable Rust toolchain installed, run these from this directory.
 
@@ -194,7 +194,25 @@ Use the **Current / All** switch to change scope. In Current, you can type a pan
 
 Splitting any pane creates a new shell in the project folder. Closing one branch leaves the others running.
 
-Terminals use your normal interactive shell and configuration. Git commands work as usual. Drag to select and use ⌘C or ⌘V. Hold Shift to select through a mouse-aware program. Use **Terminal history** in the palette to view output from the previous clean quit. A relaunched shell starts fresh.
+### Working in a terminal
+
+Terminals use your normal interactive shell and configuration. Git commands work as usual. Select a pane or open Quick Terminal, then use its shortcuts or the command palette.
+
+| Action | Mac | Linux and Windows |
+| --- | --- | --- |
+| Find in terminal | ⌘G | Ctrl+Shift+G |
+| Previous or next match | Shift+Return or Return | Shift+Enter or Enter |
+| Page through scrollback | Shift+Page Up / Down | Shift+Page Up / Down |
+| Jump to top or live output | ⌘↑ / ⌘↓ or Shift+Home / End | Shift+Home / End |
+| Larger or smaller text | ⌘= / ⌘− | Ctrl+Shift+= / Ctrl+Shift+− |
+| Reset pane text size | ⌥⌘0 | Ctrl+Shift+Alt+0 |
+| Copy or paste | ⌘C / ⌘V | Ctrl+Shift+C / Ctrl+Shift+V |
+
+**Find in terminal** searches the screen and scrollback held by this viewer, including wrapped lines. Open it from the card’s **•••** menu or Quick Terminal’s **Find** button. A single-line selection supplies the initial query. Type up to 256 characters of literal text, toggle **Aa** for exact case and use ↑ or ↓ to cycle through results. Search highlights the current match in gold and refreshes as output arrives. A **+** after the count indicates that only the first 10,000 hits are available. Escape closes search at the viewed position. Choose **Live output** to return to the bottom. After reconnecting, available history depends on the restored checkpoint. Use ⌘F for historical agent sessions.
+
+Drag to select text, double-click a word or triple-click a line. Hold Shift to select through a mouse-aware program. **Copy terminal output** copies the entire locally buffered text. **Terminal history** shows output from the previous clean quit. A relaunched shell starts fresh.
+
+When a paste could submit commands, Cormac shows a scrollable preview with **Cancel** selected. Click **Paste** or use Tab and Return to confirm. Applications that enable bracketed paste usually accept multiline text directly. Text size overrides are local to the current pane and viewer. Reset the size to follow the shared setting again.
 
 ## Settings and navigation
 

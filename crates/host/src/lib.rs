@@ -195,7 +195,18 @@ fn load_workspace(path: &Path, root: &Path) -> Result<Workspace, String> {
         Err(e) => Err(e.to_string()),
     }
 }
-fn lock_profile(dir: &Path) -> Result<fs::File, String> {
+struct ProfileLock(fs::File);
+impl Drop for ProfileLock {
+    fn drop(&mut self) {
+        // A concurrent PTY fork may still hold a duplicate descriptor until
+        // exec. Release the lock at shutdown so an immediate restart can open it.
+        if let Err(e) = self.0.unlock() {
+            eprintln!("Could not release Cormac profile lock: {e}");
+        }
+    }
+}
+
+fn lock_profile(dir: &Path) -> Result<ProfileLock, String> {
     let lock = fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -203,7 +214,7 @@ fn lock_profile(dir: &Path) -> Result<fs::File, String> {
         .map_err(|e| e.to_string())?;
     lock.try_lock()
         .map_err(|e| format!("Cannot lock Cormac profile {}: {e}", dir.display()))?;
-    Ok(lock)
+    Ok(ProfileLock(lock))
 }
 pub fn start(dir: PathBuf, root: PathBuf, scan: bool) -> Result<(Host, Local), String> {
     let mut builder = fs::DirBuilder::new();

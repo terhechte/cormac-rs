@@ -162,6 +162,7 @@ fn conflict(v: &View, action: &str, value: &str) -> Option<&'static str> {
             | "⌃;"
             | "⇧⌘L"
             | "⇧⌘F"
+            | "⇧⌘="
             | "⌘/"
             | "⇧⌘R"
             | "⌘↑"

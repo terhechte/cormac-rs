@@ -3,6 +3,7 @@ mod compact;
 pub(super) mod devices;
 pub(super) mod minimap;
 pub(super) mod settings;
+mod term;
 use super::*;
 use Action::*;
 use Overlay::*;
@@ -179,6 +180,25 @@ pub fn layout(mut commands: Commands, old: Query<Entity, With<Chrome>>, mut view
     }
     if let Some(o) = v.overlay.clone() {
         overlay(&mut c, v, &o)
+    } else if v.terminal.scrolled
+        && let Some(area) = v.positions.get(&v.active())
+    {
+        let visible = area.intersect(rect(0., 0., w, h));
+        let height = if v.compact() { 38. } else { 28. };
+        if visible.width() > 137. && visible.height() > height + 12. {
+            c.z = 5;
+            c.button(
+                rect(
+                    visible.max.x - 132.,
+                    visible.max.y - height - 8.,
+                    124.,
+                    height,
+                ),
+                "↓  Live output",
+                TerminalTask(terminal::Task::Live),
+                true,
+            );
+        }
     }
     if !v.toast.is_empty() {
         c.z = 31;
@@ -330,6 +350,12 @@ fn desktop(c: &mut Canvas, v: &mut View) {
                 Tok::OnAccent,
                 12.,
                 true,
+            );
+            c.button(
+                rect(w - 151., bottom + 2., 62., 22.),
+                "Find",
+                TerminalTask(terminal::Task::Find),
+                false,
             );
             c.button(rect(w - 83., bottom + 2., 62., 22.), "Hide", Quick, false);
             v.positions
@@ -644,6 +670,10 @@ fn overlay(c: &mut Canvas, v: &mut View, o: &Overlay) {
     let (w, h) = (v.size.x, v.size.y);
     c.hits.clear();
     c.z = 8;
+    if matches!(o, TerminalFind(_)) {
+        term::find(c, v);
+        return;
+    }
     c.commands.spawn((
         Chrome,
         bounds(rect(0., 0., w, h)),
@@ -658,6 +688,10 @@ fn overlay(c: &mut Canvas, v: &mut View, o: &Overlay) {
     #[cfg(not(target_arch = "wasm32"))]
     if matches!(o, RemoteDevices) {
         devices::draw(c, v);
+        return;
+    }
+    if matches!(o, ReviewPaste(_)) {
+        term::paste_review(c, v);
         return;
     }
     if let Map(scope, pending) = o {

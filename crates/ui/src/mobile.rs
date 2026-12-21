@@ -38,6 +38,7 @@ fn targets(v: Res<View>) {
             Overlay::Palette
             | Overlay::Recent
             | Overlay::Search
+            | Overlay::TerminalFind(_)
             | Overlay::FileSearch
             | Overlay::Profile
             | Overlay::RenameProject
@@ -59,13 +60,12 @@ fn targets(v: Res<View>) {
                     kind = "agent";
                     r.min.y = (r.max.y - 68.).max(r.min.y);
                     r.max.x -= 60.;
-                } else if v
-                    .state
-                    .workspace
-                    .pane(v.active())
-                    .is_some_and(|p| p.content.is_none())
-                {
+                } else if terminal::eligible(&v) {
                     kind = "terminal";
+                    // Tapping the floating return button must not open the keyboard.
+                    if v.terminal.scrolled {
+                        r.max.y = (r.max.y - 48.).max(r.min.y);
+                    }
                 }
             }
         }
@@ -101,6 +101,7 @@ enum Event {
     Swipe(i32),
     Key(String),
     Text(String),
+    Paste(String),
 }
 
 #[derive(bevy::ecs::system::SystemParam)]
@@ -115,6 +116,7 @@ fn translate(
     window: Single<Entity, With<Window>>,
     mut v: ResMut<View>,
     mut out: Output,
+    terms: Query<(Entity, &Panel, &Terminal)>,
     mut release: Local<bool>,
 ) {
     let window = *window;
@@ -192,6 +194,15 @@ fn translate(
             }
             Event::Swipe(n) => {
                 v.swipe = n.signum();
+                break;
+            }
+            Event::Paste(text) => {
+                if v.overlay.is_none()
+                    && let Some((entity, _, term)) =
+                        terms.iter().find(|(_, p, _)| p.0 == v.active())
+                {
+                    terminal::paste(&mut v, entity, term, text);
+                }
                 break;
             }
             Event::Text(text) => {

@@ -57,6 +57,33 @@ pub(super) fn catalog(v: &View) -> Vec<(&'static str, &'static str, Action)> {
         ("Search sessions", "⌘F", Show(Search)),
         ("Browse ACP Registry", "", Manage(agents::Task::Browse)),
         ("Agent Control Center", "⇧⌘A", Show(Center)),
+        ("Find in terminal", "⌘G", TerminalTask(terminal::Task::Find)),
+        (
+            "Copy terminal output",
+            "",
+            TerminalTask(terminal::Task::CopyOutput),
+        ),
+        (
+            "Larger terminal text",
+            "⌘=",
+            TerminalTask(terminal::Task::Zoom(1)),
+        ),
+        (
+            "Smaller terminal text",
+            "⌘-",
+            TerminalTask(terminal::Task::Zoom(-1)),
+        ),
+        (
+            "Reset terminal text size",
+            "⌥⌘0",
+            TerminalTask(terminal::Task::Zoom(0)),
+        ),
+        ("Scroll to top", "", TerminalTask(terminal::Task::Top)),
+        (
+            "Back to live output",
+            "",
+            TerminalTask(terminal::Task::Live),
+        ),
         ("Terminal history", "", History(v.active())),
         ("Close pane", "⌃⌘W", Show(Confirm(Edit::ClosePane(id)))),
         ("Close card", "⌘W", Show(Confirm(Edit::CloseCard(id)))),
@@ -109,6 +136,10 @@ pub(super) fn catalog(v: &View) -> Vec<(&'static str, &'static str, Action)> {
                 "Quick Terminal" => "⌃⇧`",
                 "Find project files" => "⌃⇧P",
                 "Search sessions" => "⌃⇧F",
+                "Find in terminal" => "⌃⇧G",
+                "Larger terminal text" => "⌃⇧=",
+                "Smaller terminal text" => "⌃⇧-",
+                "Reset terminal text size" => "⌃⇧⌥0",
                 "Agent Control Center" => "⌃⇧A",
                 "Close pane" => "⌃⇧W",
                 "Close card" => "⌃⇧⌥W",
@@ -229,11 +260,16 @@ pub fn rows(v: &View) -> Menu {
                 ("Maximize or restore", Max),
                 ("Move left", Change(Edit::Move(*id, -1))),
                 ("Move right", Change(Edit::Move(*id, 1))),
+                ("Find in terminal", TerminalTask(terminal::Task::Find)),
+                (
+                    "Copy terminal output",
+                    TerminalTask(terminal::Task::CopyOutput),
+                ),
                 ("Previous terminal output", History(*id)),
                 ("Close pane", Show(Confirm(Edit::ClosePane(*id)))),
                 ("Close card", Show(Confirm(Edit::CloseCard(*id)))),
             ] {
-                if matches!(action, History(_))
+                if matches!(action, History(_) | TerminalTask(_))
                     && v.state
                         .workspace
                         .pane(*id)
@@ -436,6 +472,8 @@ pub fn rows(v: &View) -> Menu {
 pub fn heading(v: &View, o: &Overlay) -> String {
     match o {
         Recent => "Recent folders",
+        TerminalFind(_) => "Find in terminal",
+        ReviewPaste(_) => "Paste may run commands",
         FileSearch => "Find project files",
         Palette => "Commands",
         Help => "Keyboard shortcuts",
@@ -533,6 +571,10 @@ impl View {
                     return;
                 }
                 self.browser_motion = Some((id, motion));
+            }
+            TerminalTask(task) => {
+                terminal::act(self, task);
+                return;
             }
             Manage(task) => {
                 agents::act(self, port, task);
