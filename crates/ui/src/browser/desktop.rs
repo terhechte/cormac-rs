@@ -288,13 +288,13 @@ fn interact(
         + 2 * held.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]) as u8
         + 8 * held.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) as u8;
     let active = v.active();
-    let command = if cfg!(target_os = "macos") {
-        held.any_pressed([KeyCode::SuperLeft, KeyCode::SuperRight])
-    } else {
-        modifiers == 2
-    };
     if enabled && let Some(page) = pages.0.get(&active) {
-        for event in keys.read() {
+        for (event, mods) in design::keyboard::key_events(keys.read(), &held) {
+            let command = if cfg!(target_os = "macos") {
+                mods.command()
+            } else {
+                modifiers == 2
+            };
             let down = event.state.is_pressed();
             if down && command && event.key_code == KeyCode::KeyL {
                 v.open(Overlay::MacPath(PathUse::Address(active)));

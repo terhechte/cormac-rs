@@ -289,15 +289,26 @@ pub fn rows(v: &View) -> Menu {
                 add(name, "", action)
             }
         }
-        Some(Overlay::Project) => {
-            if let Some(p) = v.current() {
-                add("Rename project", "", Show(RenameProject));
+        Some(Overlay::Project | ProjectMenu(..)) => {
+            let id = match v.overlay {
+                Some(ProjectMenu(id, _)) => id,
+                _ => v.project,
+            };
+            if let Some(p) = v.state.workspace.project(id) {
+                add("Rename project", "", Show(RenameProject(p.id)));
                 add("Change color", "", Change(Edit::Color(p.id, p.color + 1)));
                 add("Move left", "", Change(Edit::MoveProject(p.id, -1)));
                 add("Move right", "", Change(Edit::MoveProject(p.id, 1)));
+                let close = catalog(v)
+                    .into_iter()
+                    .find(|row| row.0 == "Close project")
+                    .map(|(name, default, _)| {
+                        preferences::display(preferences::binding(v, name, default))
+                    })
+                    .unwrap_or_default();
                 add(
                     "Close project",
-                    "⇧⌘W",
+                    &close,
                     Show(Confirm(Edit::CloseProject(p.id))),
                 );
             }
@@ -486,7 +497,7 @@ pub fn rows(v: &View) -> Menu {
             "Return",
             Commit,
         ),
-        Some(RenameProject | Profile) => add("Save", "Return", Commit),
+        Some(RenameProject(_) | Profile) => add("Save", "Return", Commit),
         _ => {}
     }
     rows
@@ -506,8 +517,8 @@ pub fn heading(v: &View, o: &Overlay) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         MacPath(PathUse::ClientUrl) => "Trusted HTTPS client directory",
         Profile => "ACP executable and arguments",
-        Overlay::Project => "Project",
-        RenameProject => "Project name",
+        Overlay::Project | ProjectMenu(..) => "Project",
+        RenameProject(_) => "Project name",
         #[cfg(not(target_arch = "wasm32"))]
         MacPath(PathUse::Address(_)) => "Address or search",
         MacPath(PathUse::BrowserProfile(_)) => "Host browser profile",
@@ -688,7 +699,12 @@ impl View {
                     self.open(Profile)
                 } else {
                     self.open(Picker(false));
-                    self.choice = 1;
+                    let s = &self.state.workspace.settings;
+                    self.choice = 1 + s
+                        .profiles
+                        .iter()
+                        .position(|key| Some(key.as_str()) == s.active_profile())
+                        .unwrap_or_default();
                 }
                 return;
             }
@@ -832,19 +848,14 @@ impl View {
                         }
                     }
                 } else if matches!(self.overlay, Some(Profile)) {
-                    let mut s = self.state.workspace.settings.clone();
                     let key = self.input.trim().to_owned();
-                    if key.is_empty() || key.starts_with("@registry/") || s.profiles.contains(&key)
-                    {
-                        self.error("Enter a unique ACP command".into());
-                        return;
+                    self.toast.clear();
+                    if agents::add_custom(self, port, key.clone()) {
+                        self.open(Agents(agents::Screen::Profile(key)));
                     }
-                    s.profiles.push(key.clone());
-                    self.edit(port, Edit::Settings(s));
-                    self.open(Agents(agents::Screen::Profile(key)));
                     return;
-                } else {
-                    self.edit(port, Edit::Rename(self.project, self.input.clone()))
+                } else if let Some(RenameProject(id)) = self.overlay {
+                    self.edit(port, Edit::Rename(id, self.input.clone()))
                 }
             }
             Max => {

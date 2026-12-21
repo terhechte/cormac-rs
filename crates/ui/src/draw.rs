@@ -722,11 +722,16 @@ fn pane(c: &mut Canvas, v: &mut View, tree: &Tree, r: Rect, path: &mut Vec<bool>
             let id = p.id;
             let active = id == v.active();
             c.z = 0;
-            c.surface(
-                r,
-                if active { Tok::AccentSoft } else { Tok::Field },
-                metrics::FIELD_RADIUS,
-            );
+            // The card already shows focus. Keep the terminal inset neutral.
+            if p.agent.is_some() || p.content.is_some() {
+                c.surface(
+                    r,
+                    if active { Tok::AccentSoft } else { Tok::Field },
+                    metrics::FIELD_RADIUS,
+                );
+            } else if !active && !path.is_empty() {
+                c.surface(r, Tok::Field, metrics::FIELD_RADIUS);
+            }
             c.z = 1;
             let mut content = inset(r, 2.);
             if let Some(err) = v.state.errors.get(&id) {
@@ -869,6 +874,33 @@ fn overlay(c: &mut Canvas, v: &mut View, o: &Overlay) {
     let (w, h) = (v.size.x, v.size.y);
     c.hits.clear();
     c.z = 8;
+    if let ProjectMenu(_, anchor) = o {
+        let rows = menus::rows(v);
+        let width = 242_f32.min(w - 12.);
+        let height = 14. + rows.len() as f32 * 30.;
+        let x = anchor.x.min(w - width - 6.).max(6.);
+        let y = anchor.y.min(h - height - 6.).max(6.);
+        c.popup(rect(x, y, width, height));
+        c.z += 1;
+        for (i, (name, hint, action)) in rows.into_iter().enumerate() {
+            let top = y + 6. + i as f32 * 30.;
+            let r = rect(x + 6., top, width - 12., 28.);
+            c.row(r, i == v.choice, action);
+            c.label(
+                rect(x + 16., top, width - 83., 28.),
+                name,
+                Tok::Text,
+                ty::body(),
+            );
+            c.label(
+                rect(x + width - 62., top, 54., 28.),
+                hint,
+                Tok::Text2,
+                ty::body(),
+            );
+        }
+        return;
+    }
     if matches!(o, TerminalFind(_)) {
         term::find(c, v);
         return;
@@ -908,7 +940,7 @@ fn overlay(c: &mut Canvas, v: &mut View, o: &Overlay) {
             | Search
             | Agents(agents::Screen::Catalog | agents::Screen::Field(..))
             | Profile
-            | RenameProject
+            | RenameProject(_)
             | MacPath(_)
     );
     let detail = matches!(o, Detail(_) | ToolDetail);

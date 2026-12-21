@@ -1,17 +1,41 @@
 //! Agent management for both viewers. The catalog belongs to this client,
 //! while installations, profiles and sessions belong to the host.
 use super::*;
-use cormac_core::RegistryEntry;
+use cormac_core::{AgentChoices, RegistryEntry};
 
 #[derive(Default)]
 pub(super) struct Manager {
-    entries: Vec<RegistryEntry>,
+    pub(super) entries: Vec<RegistryEntry>,
+    pub(super) revision: u64,
+    choices: HashMap<String, AgentChoices>,
     pending: Option<(Id, String)>,
     message: String,
     probe: Option<String>,
 }
+impl Manager {
+    pub fn status(&self, profile: Option<&str>) -> &str {
+        if self.probe.as_deref() != profile {
+            return "";
+        }
+        self.pending
+            .as_ref()
+            .map_or(&self.message, |(_, label)| label)
+    }
+    pub fn busy(&self) -> bool {
+        self.pending.is_some()
+    }
+    pub fn choices(&self, key: &str, model: &str, field: Field) -> &[(String, String)] {
+        match (self.choices.get(key), field) {
+            (Some(c), Field::Model) => &c.models,
+            (Some(c), Field::Effort) if c.model == model => &c.efforts,
+            _ => &[],
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(super) enum Screen {
+    Active,
     Catalog,
     Review(String),
     Profile(String),
@@ -45,6 +69,9 @@ pub(super) enum Task {
     Refresh,
     Install(String, String),
     Probe(String),
+    Discover(String),
+    Select(String),
+    Choose(String, Field, String),
     Save,
     Remove(String),
     Tool(Id, usize),
@@ -53,6 +80,7 @@ pub(super) enum Task {
 
 pub fn heading(v: &View, s: &Screen) -> String {
     match s {
+        Screen::Active => "Active agent for new projects".into(),
         Screen::Catalog => format!("ACP Registry    ·    {}", v.manager.entries.len()),
         Screen::Profile(key) => v.state.workspace.settings.profile_name(key).to_owned(),
         Screen::Field(_, f) => f.title().into(),
@@ -65,7 +93,7 @@ pub fn heading(v: &View, s: &Screen) -> String {
         ),
     }
 }
-fn value(v: &View, key: &str, field: Field) -> String {
+pub(super) fn value(v: &View, key: &str, field: Field) -> String {
     let p = v
         .state
         .workspace
@@ -96,16 +124,25 @@ pub fn rows(v: &View, s: &Screen) -> menus::Menu {
     let mut add = |name: &str, hint: &str, action| rows.push((name.into(), hint.into(), action));
     let m = &v.manager;
     let settings = &v.state.workspace.settings;
-    let status = if matches!((s,&m.probe),(Screen::Profile(key),Some(probe)) if key==probe)
-        || (matches!(s, Screen::Catalog) && m.probe.is_none())
-    {
-        m.pending
-            .as_ref()
-            .map_or(m.message.as_str(), |(_, text)| text)
-    } else {
-        ""
+    let status = match s {
+        Screen::Profile(key) => m.status(Some(key)),
+        Screen::Catalog => m.status(None),
+        _ => "",
     };
     match s {
+        Screen::Active => {
+            for key in &settings.profiles {
+                add(
+                    settings.profile_name(key),
+                    if settings.active_profile() == Some(key) {
+                        "Active"
+                    } else {
+                        ""
+                    },
+                    Manage(Task::Select(key.clone())),
+                );
+            }
+        }
         Screen::Catalog => {
             let query = v.input.trim().to_lowercase();
             if !status.is_empty() && query.is_empty() {
@@ -131,7 +168,7 @@ pub fn rows(v: &View, s: &Screen) -> menus::Menu {
                     Show(Agents(Screen::Review(e.id.clone()))),
                 );
             }
-            if query.is_empty() && m.pending.is_none() {
+            if query.is_empty() && !m.busy() {
                 add("Refresh registry", "", Manage(Task::Refresh));
             }
         }
@@ -187,6 +224,18 @@ pub fn rows(v: &View, s: &Screen) -> menus::Menu {
                 return rows;
             }
             add("Start agent", "New card", NewCard(false, Some(key.clone())));
+            if settings.active_profile() != Some(key) {
+                add(
+                    "Use for new projects",
+                    "",
+                    Manage(Task::Select(key.clone())),
+                );
+            }
+            add(
+                "Refresh Model Choices",
+                "",
+                Manage(Task::Discover(key.clone())),
+            );
             add(
                 "Check ACP connection",
                 "Initialize",
@@ -235,7 +284,25 @@ pub fn rows(v: &View, s: &Screen) -> menus::Menu {
                 Manage(Task::Remove(key.clone())),
             );
         }
-        Screen::Field(..) => add("Save", "Return", Manage(Task::Save)),
+        Screen::Field(key, field) => {
+            add("Save", "Return", Manage(Task::Save));
+            let model = value(v, key, Field::Model);
+            let options = m.choices(key, &model, *field);
+            if !options.is_empty() {
+                add(
+                    "Agent default",
+                    "",
+                    Manage(Task::Choose(key.clone(), *field, String::new())),
+                );
+                for (id, name) in options {
+                    add(
+                        name,
+                        id,
+                        Manage(Task::Choose(key.clone(), *field, id.clone())),
+                    );
+                }
+            }
+        }
         Screen::Fresh(id) => {
             add("Keep this conversation", "Esc", Show(Overlay::Options(*id)));
             add(
@@ -263,18 +330,19 @@ pub fn rows(v: &View, s: &Screen) -> menus::Menu {
     }
     rows
 }
-fn request(v: &mut View, port: &mut Port, cmd: Command, label: String) {
+pub(super) fn request(v: &mut View, port: &mut Port, cmd: Command, label: String) {
     if v.manager.pending.is_some() {
         v.error("Wait for the current agent operation to finish".into());
         return;
     }
-    v.manager.probe = if let Command::ProbeAgent(key) = &cmd {
+    v.manager.probe = if let Command::ProbeAgent(key) | Command::DiscoverAgent(key) = &cmd {
         Some(key.clone())
     } else {
         None
     };
     let id = v.request(port, cmd);
     if id != 0 {
+        v.manager.revision += 1;
         v.manager.pending = Some((id, label));
         v.manager.message.clear();
     }
@@ -288,11 +356,19 @@ pub fn receive(v: &mut View, r: &mut Reply) -> bool {
     {
         return false;
     }
+    v.manager.revision += 1;
     v.manager.pending = None;
     v.dirty = true;
     if let Some(err) = r.error.take() {
         v.manager.message = "Operation failed. Please retry.".into();
         v.error(err);
+    } else if let Some(choices) = r.choices.take() {
+        v.manager.message = format!(
+            "Models available: {}    ·    Reasoning options: {}",
+            choices.models.len(),
+            choices.efforts.len()
+        );
+        v.manager.choices.insert(choices.profile.clone(), choices);
     } else if let Some(entries) = r.catalog.take() {
         v.manager.entries = entries;
         v.manager.message.clear();
@@ -326,6 +402,37 @@ pub fn act(v: &mut View, port: &mut Port, task: Task) {
             Command::InstallAgent { id, version },
             "Installing and verifying on the Mac…".into(),
         ),
+        Discover(key) => request(
+            v,
+            port,
+            Command::DiscoverAgent(key),
+            "Loading model choices…".into(),
+        ),
+        Select(key) => {
+            let mut s = v.state.workspace.settings.clone();
+            if !s.profiles.contains(&key) {
+                v.error("Profile has changed".into());
+                return;
+            }
+            s.preferences.active_agent = Some(key);
+            v.edit(port, Edit::Settings(s));
+            if matches!(v.overlay, Some(Agents(Screen::Active | Screen::Profile(_)))) {
+                v.open(Overlay::Settings);
+            }
+        }
+        Choose(key, field, text) => {
+            let refresh = matches!(field, Field::Model) && value(v, &key, field) != text;
+            if let Err(message) = update_profile(v, port, &key, field, text) {
+                v.error(message.into());
+                return;
+            }
+            if matches!(v.overlay, Some(Agents(Screen::Field(..)))) {
+                v.open(Agents(Screen::Profile(key.clone())));
+            }
+            if refresh && !v.manager.busy() {
+                act(v, port, Discover(key));
+            }
+        }
         Probe(key) => request(
             v,
             port,
@@ -345,6 +452,7 @@ pub fn act(v: &mut View, port: &mut Port, task: Task) {
             let mut s = v.state.workspace.settings.clone();
             let next = match task {
                 Remove(key) => {
+                    v.manager.choices.remove(&key);
                     s.profiles.retain(|p| p != &key);
                     s.preferences.agents.remove(&key);
                     Overlay::Settings
@@ -367,32 +475,11 @@ pub fn act(v: &mut View, port: &mut Port, task: Task) {
                     let Some(Agents(Screen::Field(key, f))) = v.overlay.clone() else {
                         return;
                     };
-                    let Some(index) = s.profiles.iter().position(|p| p == &key) else {
-                        v.error("Profile has changed".into());
-                        return;
-                    };
-                    let text = v.input.trim().to_owned();
-                    let mut data = s.preferences.agents.remove(&key).unwrap_or_default();
-                    let mut new_key = key;
-                    match f {
-                        Field::Name => data.name = text,
-                        Field::Command => {
-                            if text.is_empty()
-                                || text.starts_with("@registry/")
-                                || (text != new_key && s.profiles.contains(&text))
-                            {
-                                v.error("Use a unique ACP command".into());
-                                return;
-                            }
-                            s.profiles[index] = text.clone();
-                            new_key = text;
-                        }
-                        Field::Model => data.model = text,
-                        Field::Mode => data.mode = text,
-                        Field::Effort => data.effort = text,
+                    match update_profile(v, port, &key, f, v.input.trim().to_owned()) {
+                        Ok(key) => v.open(Agents(Screen::Profile(key))),
+                        Err(error) => v.error(error.into()),
                     }
-                    s.preferences.agents.insert(new_key.clone(), data);
-                    Agents(Screen::Profile(new_key))
+                    return;
                 }
                 _ => unreachable!(),
             };
@@ -400,4 +487,62 @@ pub fn act(v: &mut View, port: &mut Port, task: Task) {
             v.open(next);
         }
     }
+}
+
+pub(super) fn add_custom(v: &mut View, port: &mut Port, key: String) -> bool {
+    let mut s = v.state.workspace.settings.clone();
+    if key.is_empty() || key.starts_with("@registry/") || s.profiles.contains(&key) {
+        v.error("Enter a unique ACP command".into());
+        return false;
+    }
+    s.preferences.active_agent = Some(key.clone());
+    s.profiles.push(key);
+    v.edit(port, Edit::Settings(s));
+    v.toast.is_empty()
+}
+
+pub(super) fn update_profile(
+    v: &mut View,
+    port: &mut Port,
+    key: &str,
+    field: Field,
+    text: String,
+) -> Result<String, &'static str> {
+    let mut s = v.state.workspace.settings.clone();
+    let index = s
+        .profiles
+        .iter()
+        .position(|p| p == key)
+        .ok_or("Profile has changed")?;
+    let mut data = s.preferences.agents.remove(key).unwrap_or_default();
+    let mut new_key = key.to_owned();
+    match field {
+        Field::Name => data.name = text,
+        Field::Command => {
+            if key.starts_with("@registry/")
+                || text.is_empty()
+                || text.starts_with("@registry/")
+                || (text != key && s.profiles.contains(&text))
+            {
+                return Err("Use a unique ACP command");
+            }
+            if s.preferences.active_agent.as_deref() == Some(key) {
+                s.preferences.active_agent = Some(text.clone());
+            }
+            v.manager.choices.remove(key);
+            s.profiles[index] = text.clone();
+            new_key = text;
+        }
+        Field::Model => {
+            if data.model != text {
+                data.effort.clear();
+            }
+            data.model = text
+        }
+        Field::Mode => data.mode = text,
+        Field::Effort => data.effort = text,
+    }
+    s.preferences.agents.insert(new_key.clone(), data);
+    v.edit(port, Edit::Settings(s));
+    Ok(new_key)
 }

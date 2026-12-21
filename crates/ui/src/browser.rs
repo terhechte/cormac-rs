@@ -605,67 +605,6 @@ pub(super) fn navigate(id: Id, motion: vim::Motion, _count: usize) {
         _ => {}
     }
 }
-fn shortcut(code: u16) -> Option<KeyCode> {
-    use KeyCode::*;
-    Some(match code {
-        0 => KeyA,
-        11 => KeyB,
-        14 => KeyE,
-        5 => KeyG,
-        4 => KeyH,
-        34 => KeyI,
-        38 => KeyJ,
-        37 => KeyL,
-        46 => KeyM,
-        35 => KeyP,
-        15 => KeyR,
-        1 => KeyS,
-        32 => KeyU,
-        9 => KeyV,
-        7 => KeyX,
-        16 => KeyY,
-        6 => KeyZ,
-        41 => Semicolon,
-        24 => Equal,
-        27 => Minus,
-        42 => Backslash,
-        39 => Quote,
-        36 => Enter,
-        125 => ArrowDown,
-        126 => ArrowUp,
-        8 => KeyC,
-        13 => KeyW,
-        2 => KeyD,
-        3 => KeyF,
-        12 => KeyQ,
-        40 => KeyK,
-        45 => KeyN,
-        31 => KeyO,
-        17 => KeyT,
-        18 => Digit1,
-        19 => Digit2,
-        20 => Digit3,
-        21 => Digit4,
-        23 => Digit5,
-        22 => Digit6,
-        26 => Digit7,
-        28 => Digit8,
-        25 => Digit9,
-        29 => Digit0,
-        30 => BracketRight,
-        33 => BracketLeft,
-        43 => Comma,
-        44 => Slash,
-        47 => Period,
-        48 => KeyCode::Tab,
-        49 => Space,
-        50 => Backquote,
-        123 => ArrowLeft,
-        124 => ArrowRight,
-        _ => return None,
-    })
-}
-
 fn monitor(event: &NSEvent) -> bool {
     let Some(m) = MainThreadMarker::new() else {
         return false;
@@ -732,7 +671,7 @@ fn monitor(event: &NSEvent) -> bool {
             _ => {}
         }
     }
-    let Some(key) = shortcut(code) else {
+    let Some(key) = macos::key_code(code) else {
         return false;
     };
     if matches!(key, KeyCode::ArrowLeft | KeyCode::ArrowRight) {

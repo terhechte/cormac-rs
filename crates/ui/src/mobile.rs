@@ -41,7 +41,7 @@ fn targets(v: Res<View>) {
             | Overlay::TerminalFind(_)
             | Overlay::FileSearch
             | Overlay::Profile
-            | Overlay::RenameProject
+            | Overlay::RenameProject(_)
             | Overlay::MacPath(_)
             | Overlay::Agents(agents::Screen::Catalog | agents::Screen::Field(..)),
         ) => {

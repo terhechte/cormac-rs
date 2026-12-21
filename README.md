@@ -183,7 +183,7 @@ The shortcuts below use macOS notation. See [Linux and Windows](#linux-and-windo
 | Action | Keys or gesture |
 | --- | --- |
 | Open a project, switch to a tab | ⌥⌘N, ⌘1 through ⌘0 |
-| Edit a project’s name, color or position | Click the selected tab or drag a tab to reorder |
+| Edit a project’s name, color or position | Right-click any tab for its menu, or click the selected tab for Project Settings. Drag to reorder |
 | Open recent folders | ⌘R outside Files and browser panes |
 | Find project files | ⌘P |
 | Insert a card after the current card, append at the end | ⌘N, ⇧⌘N |
@@ -230,13 +230,17 @@ When a paste could submit commands, Cormac shows a scrollable preview with **Can
 
 ## Settings and navigation
 
-Open **Settings** with ⌘, or the gear button. Tab and Shift-Tab switch sections. Use ↑ and ↓ to select rows and Return to activate one. Use − and + to adjust numbers and 0 to reset them. The host saves changes for all connected clients.
+On macOS, choose **Cormac → Settings…**, press **⌘,** or click the gear to open the Settings window. Use the toolbar to switch sections. **⌘W** closes Settings and returns to the workspace. Reopening the window restores the last selected section. The host saves changes for all connected clients.
+
+Use **File** to open projects and create cards, **Edit** for clipboard and search commands, **View** for the minimap and Quick Terminal, and **Card** to split or move cards. **Navigate → Switch to Project** lists your open projects. **Agents** and **Remote** provide access to agent and sharing tools. **Help → Keyboard Shortcuts** shows the current bindings.
+
+In the embedded Settings panel on other platforms and the web, Tab and Shift-Tab switch sections. Use ↑ and ↓ to select rows and Return to activate one. Use − and + to adjust numbers and 0 to reset them.
 
 - **General** controls new terminal width, Quick Terminal height, close confirmations and Vim keys. Drag the horizontal handle above Quick Terminal to resize it. **Recent folders** remembers up to eight folders. Choosing one switches to an open project or reopens its folder. Clearing the list leaves your tabs intact.
-- **Appearance** includes Dark, Light and four themes from Swift Cormac. Select a color to enter a six- or eight-digit hex value. Clear it to inherit the fallback. The Mac app imports and exports Cormac v1 JSON themes. Rust applies the workspace, panel, text, accent, status and terminal colors, ANSI palette and card radius. Other color and number entries survive export.
+- **Theming** (**Appearance** in the embedded panel) includes Dark, Light and four themes from Swift Cormac. Select a color to enter a six- or eight-digit hex value. Clear it to inherit the fallback. The Mac app imports and exports Cormac v1 JSON themes. Rust applies the workspace, panel, text, accent, status and terminal colors, ANSI palette and card radius. Other color and number entries survive export.
 - **Terminal** adjusts the font size, cursor shape and blinking for existing and new terminals.
 - **Shortcuts** records combinations with Command, Option or Control. Escape cancels. Delete restores the selected default. The command palette and shortcut overview show your current keys. Browser and system shortcuts may take precedence.
-- **Agents** manages [ACP profiles, defaults and registry installs](#acp).
+- **Coding Agents** (**Agents** in the embedded panel) controls the [active agent, registry installs and model defaults](#acp).
 
 With **Vim keys** enabled, press Control and the semicolon key or click the footer mode button on a non-terminal pane. Press i to return to Insert. Normal mode and selections stay local to each viewer. A terminal always receives its normal keyboard input.
 
@@ -274,11 +278,13 @@ Double-click or press Return to open a picture or PDF beside Files. On macOS, th
 
 ## ACP
 
-Open **Settings → Agents** or press ⇧⌘C and choose **Browse ACP Registry**. Search by name and select an entry to review its version, source and requirements. **Install and verify** runs third-party software on the Mac and checks ACP initialization before registering the profile. Only install agents you trust. Removing a profile leaves downloaded files in place.
+New projects start with the **Active agent** in **Settings → Coding Agents** (**Agents** in the embedded panel). The initial selection is `codex-acp`. Changing it leaves existing panes intact. With no profiles, new projects start with a terminal.
 
-For a program you already have, add its quoted executable and arguments in **Settings → Agents**. The initial profiles use `codex-acp`, `claude-agent-acp` and `opencode acp`. Cormac invokes the executable directly, without shell expansion or aliases. Use absolute paths for tools outside PATH, the usual Homebrew locations, `~/.cargo/bin`, `~/.local/bin` and `~/bin`. Keep credentials out of launch arguments and authenticate with the provider separately. **Check ACP connection** starts a temporary process and initializes ACP without sending a prompt.
+Choose **Add Agent from Registry…** and select an entry to review its version, source and requirements. You can also press ⇧⌘C and choose **Browse ACP Registry** to search by name. Installation runs third-party software on the host and checks ACP initialization before making the agent active. Only install agents you trust. Removing a profile leaves downloaded files in place.
 
-Each profile can have a display name and defaults for model, mode and reasoning effort. To set defaults from a working session, choose from the options advertised by that agent and select **Use current choices for new cards** in the agent controls. Press ⇧⌘A to switch between agent panes in the Agent Control Center.
+For a program you already have, choose **Add Custom Agent…** and enter its quoted executable and arguments. The initial profiles use `codex-acp`, `claude-agent-acp` and `opencode acp`. Cormac invokes the executable directly, without shell expansion or aliases. Use absolute paths for tools outside PATH, the usual Homebrew locations, `~/.cargo/bin`, `~/.local/bin` and `~/bin`. Keep credentials out of launch arguments and authenticate with the provider separately. **Check ACP connection** starts a temporary process and initializes ACP without sending a prompt.
+
+Use **Refresh Model Choices** to ask the active agent for models and reasoning options in a temporary session. Choosing a model refreshes its reasoning options. **Configure Profile…** opens the workspace editor for the display name, mode, manual defaults and connection check. To set defaults from a working session, choose from the options advertised by that agent and select **Use current choices for new cards** in the agent controls. Press ⇧⌘A to switch between agent panes in the Agent Control Center.
 
 Each pane owns a long-lived ACP connection. Enter submits, Shift-Enter adds a line, and the stop button cancels the current turn. Attach up to eight files of at most 5 MiB each. UTF-8 files are sent as text and images require agent image support. **Review** shows the agent’s permission options. An approval applies to its specific pending request.
 

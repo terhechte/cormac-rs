@@ -443,6 +443,13 @@ impl Actor {
         if next.revision != revision {
             return Err("Workspace changed. Try again.".into());
         }
+        // Agent startup runs asynchronously, unlike opening a PTY. Reject missing
+        // project folders before committing either kind of first pane.
+        if let Edit::Project(path) = &edit
+            && !Path::new(path).is_dir()
+        {
+            return Err(format!("Project folder unavailable: {path}"));
+        }
         let first = next.next;
         let focus = next.edit(edit)?;
         if let Some(id) = focus.filter(|v| *v >= first) {
@@ -544,7 +551,10 @@ impl Actor {
         }
         if matches!(
             &req.command,
-            Command::Registry | Command::InstallAgent { .. } | Command::ProbeAgent(_)
+            Command::Registry
+                | Command::InstallAgent { .. }
+                | Command::ProbeAgent(_)
+                | Command::DiscoverAgent(_)
         ) {
             self.registry_command(req, reply);
             return;

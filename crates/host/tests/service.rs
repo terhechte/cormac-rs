@@ -1,3 +1,4 @@
+mod support;
 use cormac_core::*;
 use cormac_host::{Local, start};
 use futures_util::{SinkExt, StreamExt};
@@ -44,6 +45,7 @@ fn chat(client: &mut Local, id: Id, ready: impl Fn(&Chat) -> bool) -> Snapshot {
 #[test]
 fn persistent_agent_and_approval() {
     let dir = tempfile::tempdir().unwrap();
+    support::terminal_workspace(dir.path(), dir.path());
     let open = || start(dir.path().into(), dir.path().into(), false).unwrap();
     let (host, mut local) = open();
     assert!(start(dir.path().into(), dir.path().into(), false).is_err());
@@ -127,6 +129,7 @@ fn persistent_agent_and_approval() {
 #[test]
 fn terminal_output_and_local_git() {
     let dir = tempfile::tempdir().unwrap();
+    support::terminal_workspace(dir.path(), dir.path());
     let (_host, mut local) = start(dir.path().into(), dir.path().into(), false).unwrap();
     let mut shell = wait(|| local.shell(3));
     shell.send(ShellRequest::Resize((92, 35).into())).unwrap();
@@ -165,6 +168,7 @@ fn terminal_output_and_local_git() {
 async fn websocket_shares_state_and_recovers() {
     tokio::time::timeout(Duration::from_secs(15), async {
         let dir = tempfile::tempdir().unwrap();
+        support::terminal_workspace(dir.path(), dir.path());
         let (host, mut local) = start(dir.path().into(), dir.path().into(), false).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}/v1/ws", listener.local_addr().unwrap());
@@ -427,6 +431,7 @@ fn damaged_or_incompatible_profiles_are_preserved() {
 #[test]
 fn failed_spawn_and_stale_edits_keep_original_pane() {
     let dir = tempfile::tempdir().unwrap();
+    support::terminal_workspace(dir.path(), dir.path());
     let (host, mut local) = start(dir.path().into(), dir.path().into(), false).unwrap();
     let _shell = wait(|| local.shell(3));
     for (id, revision, edit) in [
@@ -459,6 +464,7 @@ fn failed_spawn_and_stale_edits_keep_original_pane() {
 #[test]
 fn unavailable_agent_id_falls_back_and_other_approval_stays_pending() {
     let dir = tempfile::tempdir().unwrap();
+    support::terminal_workspace(dir.path(), dir.path());
     let (_host, mut local) = start(dir.path().into(), dir.path().into(), false).unwrap();
     let add = |client: &mut Local, revision, sid| {
         call(
@@ -530,6 +536,7 @@ fn document_cards_restore_without_shells() {
     fs::write(sub.join("B.PNG"), b"invalid image").unwrap();
     fs::write(sub.join(".hidden.jpg"), []).unwrap();
     symlink(&sub, dir.join("link")).unwrap();
+    support::terminal_workspace(&temp.path().join("profile"), &dir);
     let open = || start(temp.path().join("profile"), dir.clone(), false).unwrap();
     let (host, mut local) = open();
     let mut revision = 1;
@@ -638,6 +645,7 @@ async fn only_the_current_typist_drives_the_shared_pty_geometry() {
     }
     tokio::time::timeout(Duration::from_secs(10), async {
         let dir = tempfile::tempdir().unwrap();
+        support::terminal_workspace(dir.path(), dir.path());
         let (host, mut local) = start(dir.path().into(), dir.path().into(), false).unwrap();
         let mut shell = wait(|| local.shell(3));
         shell.send(ShellRequest::Resize((92, 35).into())).unwrap();
@@ -724,6 +732,7 @@ async fn only_the_current_typist_drives_the_shared_pty_geometry() {
 #[test]
 fn managed_session_settings_tool_updates_and_restart() {
     let dir = tempfile::tempdir().unwrap();
+    support::terminal_workspace(dir.path(), dir.path());
     let (_host, mut local) = start(dir.path().into(), dir.path().into(), false).unwrap();
     let launch = format!("python3 -u '{}/tests/agent.py'", env!("CARGO_MANIFEST_DIR"));
     let mut settings = Settings::default();
@@ -737,7 +746,7 @@ fn managed_session_settings_tool_updates_and_restart() {
             ..Default::default()
         },
     );
-    let agent = settings.agent(launch.clone());
+    settings.preferences.active_agent = Some(launch.clone());
     call(
         &mut local,
         100,
@@ -746,17 +755,21 @@ fn managed_session_settings_tool_updates_and_restart() {
             edit: Edit::Settings(settings),
         },
     );
+    let choices = call(&mut local, 99, Command::DiscoverAgent(launch.clone()))
+        .choices
+        .unwrap();
+    assert_eq!(choices.profile, launch);
+    assert_eq!(
+        choices.efforts,
+        [("low".into(), "Low".into()), ("high".into(), "High".into())]
+    );
     call(&mut local, 101, Command::ProbeAgent(launch));
     let id = call(
         &mut local,
         102,
         Command::Change {
             revision: 2,
-            edit: Edit::Card {
-                project: 1,
-                after: None,
-                agent: Some(agent),
-            },
+            edit: Edit::Project(dir.path().display().to_string()),
         },
     )
     .focus
@@ -764,7 +777,7 @@ fn managed_session_settings_tool_updates_and_restart() {
     let snap = chat(&mut local, id, |c| c.ready && c.mode == "edit");
     let agent = snap.workspace.pane(id).unwrap().agent.as_ref().unwrap();
     assert_eq!(agent.effort, "high");
-    assert_eq!(snap.workspace.projects[0].cards[1].title, "Fixture");
+    assert_eq!(snap.workspace.projects[1].cards[0].title, "Fixture");
     let sid = agent.session.clone();
     call(&mut local, 103, Command::Prompt(id, "tools".into(), vec![]));
     let s = chat(&mut local, id, |c| !c.busy && c.status == "Completed");
@@ -824,6 +837,7 @@ fn control_socket_routes_commands_to_only_its_profile() {
     #[cfg(unix)]
     use std::os::unix::fs::MetadataExt;
     let dir = tempfile::tempdir().unwrap();
+    support::terminal_workspace(dir.path(), dir.path());
     let (host, mut local) = start(dir.path().into(), dir.path().into(), false).unwrap();
     let socket: std::path::PathBuf =
         serde_json::from_slice(&std::fs::read(dir.path().join("control.json")).unwrap()).unwrap();
@@ -903,6 +917,7 @@ fn control_socket_routes_commands_to_only_its_profile() {
 #[ignore = "Fetches the public ACP registry via hyperUI. Does not install any packages."]
 fn live_acp_catalog() {
     let dir = tempfile::tempdir().unwrap();
+    support::terminal_workspace(dir.path(), dir.path());
     let (_host, mut local) = start(dir.path().into(), dir.path().into(), false).unwrap();
     let result = call(&mut local, 100, Command::Registry).catalog.unwrap();
     assert!(result.iter().any(|entry| entry.requirement.is_none()));

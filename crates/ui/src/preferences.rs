@@ -40,6 +40,10 @@ pub const COLORS: [(&str, &str); 7] = [
 
 #[derive(Default)]
 pub struct State {
+    #[cfg(target_os = "macos")]
+    pub present: bool,
+    #[cfg(target_os = "macos")]
+    pub embedded: bool,
     pub section: usize,
     pub recording: Option<&'static str>,
     pub color: Option<usize>,
@@ -68,7 +72,7 @@ pub enum Control {
 }
 use Control::*;
 
-fn customizable(name: &str) -> bool {
+pub(super) fn customizable(name: &str) -> bool {
     !matches!(
         name,
         "Quit Cormac" | "Remote Devices" | "Open Web Client" | "Copy Web Link" | "Stop Web Access"
@@ -148,6 +152,9 @@ pub fn chord(k: KeyCode, cmd: bool, ctrl: bool, shift: bool, alt: bool) -> Optio
 }
 
 fn conflict(v: &View, action: &str, value: &str) -> Option<&'static str> {
+    if cfg!(target_os = "macos") && matches!(value, "⌃⌘F" | "⌥⌘H") {
+        return Some("a macOS window shortcut");
+    }
     if matches!(
         value,
         "⌘Q" | "⌘C"
@@ -289,13 +296,20 @@ pub fn rows(v: &View) -> menus::Menu {
             }
         }
         _ => {
+            if let Some(key) = s.active_profile() {
+                rows.push((
+                    "Active agent".into(),
+                    s.profile_name(key).into(),
+                    Action::Show(Overlay::Agents(agents::Screen::Active)),
+                ));
+            }
             rows.push((
-                "Add ACP profile…".into(),
+                "Add Custom Agent…".into(),
                 "".into(),
                 Action::Show(Overlay::Profile),
             ));
             rows.push((
-                "Browse ACP Registry…".into(),
+                "Add Agent from Registry…".into(),
                 "Install".into(),
                 Action::Manage(agents::Task::Browse),
             ));
@@ -413,6 +427,75 @@ pub fn activate(v: &mut View, port: &mut Port, control: Control) {
 }
 
 #[allow(clippy::too_many_arguments)]
+pub(super) fn record(
+    v: &mut View,
+    port: &mut Port,
+    name: &'static str,
+    k: KeyCode,
+    cmd: bool,
+    ctrl: bool,
+    shift: bool,
+    alt: bool,
+) {
+    use KeyCode::*;
+    if matches!(k, Escape | Backspace | Delete) {
+        if k != Escape {
+            activate(v, port, Reset(name));
+        }
+        v.preferences.recording = None;
+        v.toast.clear();
+        v.dirty = true;
+        return;
+    }
+    let Some(value) = chord(k, cmd, ctrl, shift, alt) else {
+        return;
+    };
+    if !cmd && !ctrl && !alt {
+        v.error("Include Command, Control or Option.".into());
+        return;
+    }
+    if let Some(other) = conflict(v, name, &value) {
+        v.error(format!("Already reserved for {other}."));
+        return;
+    }
+    let mut s = v.state.workspace.settings.clone();
+    let bindings = &mut s.preferences.bindings;
+    if menus::catalog(v)
+        .iter()
+        .any(|(n, d, _)| *n == name && *d == value)
+    {
+        bindings.remove(name);
+    } else {
+        bindings.insert(name.into(), value);
+    }
+    v.preferences.recording = None;
+    v.toast.clear();
+    v.dirty = true;
+    v.edit(port, Edit::Settings(s));
+}
+
+pub(super) fn set_color(v: &mut View, port: &mut Port, index: usize, value: &str) -> bool {
+    let mut s = v.state.workspace.settings.clone();
+    let mut theme = editable_theme(&s);
+    let value = value.trim().trim_start_matches('#');
+    let key = COLORS[index].1;
+    if value.is_empty() {
+        theme.colors.remove(key);
+    } else {
+        theme.colors.insert(key.into(), format!("#{value}"));
+    }
+    if !theme.valid() {
+        v.error("Use a six or eight digit hex color.".into());
+        return false;
+    }
+    theme.name = "Custom".into();
+    s.light = light(&theme);
+    s.preferences.theme = Some(theme);
+    v.edit(port, Edit::Settings(s));
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn key(
     v: &mut View,
     port: &mut Port,
@@ -425,62 +508,15 @@ pub fn key(
     use KeyCode::*;
     let k = e.key_code;
     if let Some(name) = v.preferences.recording {
-        if matches!(k, Escape | Backspace | Delete) {
-            if k != Escape {
-                activate(v, port, Reset(name));
-            }
-            v.preferences.recording = None;
-            v.toast.clear();
-            v.dirty = true;
-            return true;
-        }
-        let Some(value) = chord(k, cmd, ctrl, shift, alt) else {
-            return true;
-        };
-        if !cmd && !ctrl && !alt {
-            v.error("Include Command, Control or Option.".into());
-            return true;
-        }
-        if let Some(other) = conflict(v, name, &value) {
-            v.error(format!("Already reserved for {other}."));
-            return true;
-        }
-        let mut s = v.state.workspace.settings.clone();
-        let bindings = &mut s.preferences.bindings;
-        if menus::catalog(v)
-            .iter()
-            .any(|(n, d, _)| *n == name && *d == value)
-        {
-            bindings.remove(name);
-        } else {
-            bindings.insert(name.into(), value);
-        }
-        v.preferences.recording = None;
-        v.toast.clear();
-        v.dirty = true;
-        v.edit(port, Edit::Settings(s));
+        record(v, port, name, k, cmd, ctrl, shift, alt);
         return true;
     }
     if let Some(index) = v.preferences.color {
         match k {
             Enter | NumpadEnter => {
-                let mut s = v.state.workspace.settings.clone();
-                let mut theme = editable_theme(&s);
-                let value = v.input.trim().trim_start_matches('#');
-                let key = COLORS[index].1;
-                if value.is_empty() {
-                    theme.colors.remove(key);
-                } else {
-                    theme.colors.insert(key.into(), format!("#{value}"));
-                }
-                if !theme.valid() {
-                    v.error("Use a six or eight digit hex color.".into());
+                if !set_color(v, port, index, &v.input.clone()) {
                     return true;
                 }
-                theme.name = "Custom".into();
-                s.light = light(&theme);
-                s.preferences.theme = Some(theme);
-                v.edit(port, Edit::Settings(s));
                 v.preferences.color = None;
                 v.input.clear();
             }
@@ -547,7 +583,7 @@ fn light(theme: &ThemeFile) -> bool {
         .and_then(|s| parse(s))
         .is_some_and(|c| c.to_linear().luminance() > 0.25)
 }
-fn editable_theme(s: &Settings) -> ThemeFile {
+pub(super) fn editable_theme(s: &Settings) -> ThemeFile {
     if let Some(t) = &s.preferences.theme {
         return t.clone();
     }

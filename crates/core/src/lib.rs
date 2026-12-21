@@ -114,11 +114,22 @@ pub struct Agent {
 #[serde(default)]
 pub struct AgentDefaults {
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub website: Option<String>,
     pub model: String,
     pub mode: String,
     pub effort: String,
 }
 impl Settings {
+    /// Old profiles and deleted selections fall back to the first configured agent.
+    pub fn active_profile(&self) -> Option<&str> {
+        self.preferences
+            .active_agent
+            .as_ref()
+            .filter(|key| self.profiles.contains(key))
+            .or_else(|| self.profiles.first())
+            .map(String::as_str)
+    }
     pub fn profile_name<'a>(&'a self, key: &'a str) -> &'a str {
         self.preferences
             .agents
@@ -152,6 +163,8 @@ pub struct RegistryEntry {
     pub source: String,
     pub requirement: Option<String>,
     pub installed: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
     pub website: Option<String>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -454,6 +467,8 @@ pub struct Preferences {
     pub skip_confirm: bool,
     pub cursor: Cursor,
     pub blink: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_agent: Option<String>,
     pub agents: BTreeMap<String, AgentDefaults>,
     pub bindings: BTreeMap<String, String>,
     pub theme: Option<ThemeFile>,
@@ -467,6 +482,7 @@ impl Default for Preferences {
             skip_confirm: false,
             cursor: Cursor::Block,
             blink: true,
+            active_agent: None,
             agents: BTreeMap::new(),
             bindings: BTreeMap::new(),
             theme: None,
@@ -477,9 +493,14 @@ impl Preferences {
     fn valid(&self) -> bool {
         (320..=2560).contains(&self.card_width)
             && (15..=70).contains(&self.quick_height)
+            && self
+                .active_agent
+                .as_ref()
+                .is_none_or(|key| key.len() <= 4096)
             && self.agents.len() <= 256
             && self.agents.iter().all(|(k, p)| {
                 k.len() <= 4096
+                    && p.website.as_ref().is_none_or(|url| url.len() <= 4096)
                     && [&p.name, &p.mode, &p.model, &p.effort]
                         .iter()
                         .all(|v| v.len() <= 512)
@@ -717,7 +738,10 @@ impl Workspace {
                 return self.edit(Card {
                     project: new,
                     after: None,
-                    agent: None,
+                    agent: self
+                        .settings
+                        .active_profile()
+                        .map(|key| self.settings.agent(key.to_owned())),
                 });
             }
             Settings(mut s) => {
@@ -726,6 +750,13 @@ impl Workspace {
                 }
                 s.font = s.font.clamp(10, 32);
                 s.profiles.retain(|p| !p.trim().is_empty());
+                if s.preferences
+                    .active_agent
+                    .as_ref()
+                    .is_some_and(|key| !s.profiles.contains(key))
+                {
+                    s.preferences.active_agent = None;
+                }
                 self.settings = s;
             }
             Rename(id, _)
@@ -961,6 +992,7 @@ pub enum Command {
     Registry,
     InstallAgent { id: String, version: String },
     ProbeAgent(String),
+    DiscoverAgent(String),
     Navigate(Id, PaneContent),
     List(Id),
     Image(Id),
@@ -979,6 +1011,13 @@ pub struct Request {
     pub id: Id,
     pub command: Command,
 }
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AgentChoices {
+    pub profile: String,
+    pub model: String,
+    pub models: Vec<(String, String)>,
+    pub efforts: Vec<(String, String)>,
+}
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 pub struct Reply {
     pub id: Id,
@@ -986,6 +1025,8 @@ pub struct Reply {
     pub focus: Option<Id>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catalog: Option<Vec<RegistryEntry>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choices: Option<AgentChoices>,
     pub hits: Option<Vec<Hit>>,
     pub transcript: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1187,6 +1228,32 @@ pub trait Client: Send + Sync + 'static {
 mod tests {
     use super::*;
     #[test]
+    fn new_projects_use_active_agent_defaults_and_leave_old_panes_alone() {
+        let mut w = Workspace::default();
+        let first = w.edit(Edit::Project("/first".into())).unwrap().unwrap();
+        assert_eq!(
+            w.pane(first).unwrap().agent.as_ref().unwrap().launch,
+            "codex-acp"
+        );
+        let mut s = w.settings.clone();
+        let key = s.profiles[1].clone();
+        s.preferences.active_agent = Some(key.clone());
+        s.preferences.agents.entry(key.clone()).or_default().model = "test".into();
+        w.edit(Edit::Settings(s.clone())).unwrap();
+        let next = w.edit(Edit::Project("/next".into())).unwrap().unwrap();
+        assert_eq!(w.pane(next).unwrap().agent.as_ref().unwrap().model, "test");
+        assert_eq!(w.pane(next).unwrap().agent.as_ref().unwrap().launch, key);
+        s.profiles.clear();
+        w.edit(Edit::Settings(s)).unwrap();
+        let last = w.edit(Edit::Project("/last".into())).unwrap().unwrap();
+        assert!(w.pane(last).unwrap().agent.is_none());
+        assert_eq!(
+            w.pane(first).unwrap().agent.as_ref().unwrap().launch,
+            "codex-acp"
+        );
+    }
+
+    #[test]
     fn recent_and_tab_order_are_independent() {
         let mut w = Workspace::default();
         for n in 0..10 {
@@ -1240,7 +1307,18 @@ mod tests {
             .insert("Minimap".into(), "⌘B".into());
         w.edit(Edit::Settings(settings)).unwrap();
         w.edit(Edit::Project("/demo".into())).unwrap();
-        assert_eq!(w.projects[0].cards[0].width, 840.);
+        let terminal = w
+            .edit(Edit::Card {
+                project: w.selected,
+                after: None,
+                agent: None,
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            w.project(w.selected).unwrap().card(terminal).unwrap().width,
+            840.
+        );
         assert_eq!(
             serde_json::from_slice::<Workspace>(&serde_json::to_vec(&w).unwrap()).unwrap(),
             w

@@ -18,6 +18,7 @@ pub(super) enum Completion {
     List(Result<Vec<Entry>, String>),
     Installed(String, Result<InstalledAgent, String>),
     Probe(Result<(), String>),
+    Choices(Result<AgentChoices, String>),
 }
 pub(super) struct Finished {
     op: Completion,
@@ -82,6 +83,7 @@ impl Catalog {
                         .ok()
                         .and_then(|i| i.get(&e.id))
                         .map(|a| a.version.clone()),
+                    license: e.license().map(|u| u.to_string()),
                     website: e.documentation().map(|u| u.to_string()),
                 }
             })
@@ -99,7 +101,9 @@ impl Catalog {
         if !settings.profiles.contains(&key) {
             settings.profiles.push(key.clone())
         }
+        settings.preferences.active_agent = Some(key.clone());
         let defaults = settings.preferences.agents.entry(key).or_default();
+        defaults.website.clone_from(&agent.website);
         if defaults.name.is_empty() {
             defaults.name = agent.name.clone()
         }
@@ -145,6 +149,42 @@ impl Actor {
                 }
                 Box::pin(async move {
                     Completion::Installed(id, registry::install(&engine, entry, || Ok(dir)).await)
+                })
+            }
+            Command::DiscoverAgent(key) => {
+                let settings = &self.state.workspace.settings;
+                if !settings.profiles.contains(&key) {
+                    let _ = send.send(reject("Unknown ACP profile"));
+                    return;
+                }
+                let model = settings.agent(key.clone()).model;
+                let launch = self
+                    .catalog
+                    .launch(&key)
+                    .map(|launch| agents::environment(launch, &[]));
+                Box::pin(async move {
+                    let discover = async {
+                        let options = hui_acp::Options {
+                            model: model.clone(),
+                            effort: String::new(),
+                        };
+                        let config = engine.discover(&launch?, options).await?;
+                        let choices = |selector: Option<hui_acp::Selector>| {
+                            selector
+                                .into_iter()
+                                .flat_map(|s| s.groups)
+                                .flat_map(|g| g.choices)
+                                .map(|c| (c.value, c.label))
+                                .collect()
+                        };
+                        Ok(AgentChoices {
+                            profile: key,
+                            model,
+                            models: choices(config.model),
+                            efforts: choices(config.effort),
+                        })
+                    };
+                    Completion::Choices(discover.await)
                 })
             }
             Command::ProbeAgent(key) => {
@@ -195,6 +235,7 @@ impl Actor {
                 Ok(())
             }),
             Completion::Probe(result) => result,
+            Completion::Choices(result) => result.map(|choices| reply.choices = Some(choices)),
         };
         reply.error = result.err();
         let _ = done.send.send(reply);
@@ -230,6 +271,7 @@ mod tests {
                 .count(),
             1
         );
+        assert_eq!(workspace.settings.active_profile(), Some(key));
         assert_eq!(workspace.settings.profile_name(key), "Fixture");
         assert_eq!(catalog.summaries()[0].installed.as_deref(), Some("1.0.0"));
         let wire = serde_json::to_string(&(workspace, catalog.summaries())).unwrap();

@@ -1,3 +1,4 @@
+mod support;
 use cormac_core::*;
 use futures_util::{SinkExt, StreamExt};
 use hyperui::terminal::{ShellEngine, ShellRequest};
@@ -26,6 +27,7 @@ async fn private_web_client_shares_a_live_session_and_can_be_revoked() {
     timeout(Duration::from_secs(18), async {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
+        support::terminal_workspace(dir, dir);
         let (_host, mut local) = cormac_host::start(dir.into(), dir.into(), false).unwrap();
         local.set_web_assets(dir.into());
         assert!(!local.running());
@@ -207,6 +209,7 @@ async fn exercise_host_browser() {
     let dir = temp.path();
     std::fs::write(dir.join("cormac.js"), "").unwrap();
     std::fs::write(dir.join("cormac_bg.wasm"), "").unwrap();
+    support::terminal_workspace(dir, dir);
     let (_host, mut local) = cormac_host::start(dir.into(), dir.into(), false).unwrap();
     local.set_web_assets(dir.into());
     let link = local.link().unwrap();

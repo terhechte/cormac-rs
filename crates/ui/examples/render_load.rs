@@ -17,6 +17,7 @@ impl Load {
     fn new() -> Self {
         let mut load = Self::default();
         let w = &mut load.state.workspace;
+        w.settings.profiles.clear();
         for i in 1..=4 {
             w.edit(Edit::Project(format!("~/Fixtures/Project {i}")))
                 .unwrap();

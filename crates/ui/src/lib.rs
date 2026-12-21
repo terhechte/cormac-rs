@@ -133,7 +133,8 @@ enum Overlay {
     RemoteDevices,
     Profile,
     Project,
-    RenameProject,
+    ProjectMenu(Id, Vec2),
+    RenameProject(Id),
     MacPath(PathUse),
     Confirm(Edit),
     Center,
@@ -308,6 +309,12 @@ impl View {
     }
     fn open(&mut self, m: Overlay) {
         self.close();
+        #[cfg(target_os = "macos")]
+        if matches!(m, Overlay::Settings) && !self.preferences.embedded {
+            self.toast.clear();
+            self.preferences.present = true;
+            return;
+        }
         self.focus = false;
         if matches!(m, Overlay::FileSearch) {
             self.last_search = 0;
@@ -325,8 +332,12 @@ impl View {
                 .and_then(|p| p.browser_profile.clone())
                 .unwrap_or_default();
         }
-        if matches!(m, Overlay::RenameProject) {
-            self.input = self.current().map_or_else(String::new, |p| p.name.clone())
+        if let Overlay::RenameProject(id) = m {
+            self.input = self
+                .state
+                .workspace
+                .project(id)
+                .map_or_else(String::new, |p| p.name.clone())
         }
         if matches!(m, Overlay::Map(MapScope::Current, None))
             && let Some(p) = self.current()
@@ -357,6 +368,12 @@ impl View {
 
 pub fn run(client: impl Client<Shell = NetworkShell>) {
     workspace_app(client).run();
+}
+
+/// Keep preferences inside the render target for offscreen visual fixtures.
+#[cfg(target_os = "macos")]
+pub fn use_embedded_settings(app: &mut App) {
+    app.world_mut().resource_mut::<View>().preferences.embedded = true;
 }
 
 /// The same window, panels and input systems used for interactive and fixture runs.
@@ -417,7 +434,7 @@ pub fn workspace_app(client: impl Client<Shell = NetworkShell>) -> App {
         .add_systems(Update, (prompts, copy_message, close_window))
         .add_systems(Last, shutdown);
     #[cfg(target_os = "macos")]
-    app.add_systems(PreUpdate, macos::menu.before(receive));
+    macos::install(&mut app);
     #[cfg(not(target_arch = "wasm32"))]
     app.add_systems(
         PreUpdate,

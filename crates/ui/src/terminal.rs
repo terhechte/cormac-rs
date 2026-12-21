@@ -187,6 +187,7 @@ mod tests {
     fn paste_review_requires_the_original_terminal_and_explicit_confirmation() {
         let mut app = App::new();
         let mut v = View::default();
+        v.state.workspace.settings.profiles.clear();
         let id = v
             .state
             .workspace
@@ -235,6 +236,7 @@ mod tests {
     #[test]
     fn zoom_is_per_pane_and_never_mutates_workspace_settings() {
         let mut v = View::default();
+        v.state.workspace.settings.profiles.clear();
         let first = v
             .state
             .workspace

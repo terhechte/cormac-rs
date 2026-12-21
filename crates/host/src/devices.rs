@@ -712,6 +712,12 @@ mod tests {
 
     async fn exercise() {
         let dir = tempfile::tempdir().unwrap();
+        let mut workspace = cormac_core::Workspace::default();
+        workspace.settings.profiles.clear();
+        workspace
+            .edit(Edit::Project(dir.path().display().to_string()))
+            .unwrap();
+        crate::save(&dir.path().join("workspace.json"), &workspace).unwrap();
         let (host, _client) = start(dir.path().into(), dir.path().into(), false).unwrap();
         let mut a = access(dir.path());
         let key = SecretKey::from_bytes(&a.identity.secret);

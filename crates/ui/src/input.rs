@@ -159,7 +159,7 @@ pub fn keys(
                             | Recent
                             | FileSearch
                             | Search
-                            | RenameProject
+                            | RenameProject(_)
                             | Agents(agents::Screen::Catalog | agents::Screen::Field(..))
                             | Profile
                             | MacPath(_)
@@ -312,7 +312,7 @@ pub fn keys(
                         | Recent
                         | FileSearch
                         | Search
-                        | RenameProject
+                        | RenameProject(_)
                         | Agents(agents::Screen::Catalog | agents::Screen::Field(..))
                         | Profile
                         | MacPath(_)
@@ -538,6 +538,27 @@ pub fn pointer(
             }
         }
     }
+    let secondary = buttons.just_pressed(MouseButton::Right)
+        || (cfg!(target_os = "macos")
+            && buttons.just_pressed(MouseButton::Left)
+            && keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]));
+    if secondary
+        && let Some((tab, ProjectTab(id))) = v
+            .boxes
+            .iter()
+            .rev()
+            .find(|(r, a)| r.contains(pos) && matches!(a, ProjectTab(_)))
+    {
+        let menu = ProjectMenu(*id, Vec2::new(tab.min.x, tab.max.y + 4.));
+        v.drag = None;
+        v.open(menu);
+        v.restore = true;
+        return;
+    }
+    if secondary && matches!(v.overlay, Some(ProjectMenu(..))) {
+        v.close();
+        return;
+    }
     if buttons.just_pressed(MouseButton::Left) {
         let hit = v
             .boxes
@@ -709,6 +730,78 @@ mod tests {
     use bevy::input::{ButtonState, keyboard::Key};
     use hyperui::terminal::ShellRequest;
 
+    #[test]
+    fn background_tab_menu_targets_that_project_without_switching() {
+        let mut v = View {
+            size: Vec2::new(900., 600.),
+            dirty: true,
+            ..default()
+        };
+        v.state
+            .workspace
+            .edit(Edit::Project("/one".into()))
+            .unwrap();
+        let other = v
+            .state
+            .workspace
+            .edit(Edit::Project("/two".into()))
+            .unwrap()
+            .unwrap();
+        v.select(other);
+        let active = v.project;
+        let mut app = App::new();
+        app.insert_resource(v)
+            .insert_resource(Port(Box::new(TestClient)))
+            .init_resource::<Time<Real>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .add_message::<MouseWheel>()
+            .add_systems(Update, (pointer, draw::layout).chain());
+        app.world_mut().spawn(Window::default());
+        app.update();
+        let mut v = app.world_mut().resource_mut::<View>();
+        let tab = v
+            .boxes
+            .iter()
+            .find(|(_, a)| matches!(a, ProjectTab(1)))
+            .unwrap()
+            .0;
+        v.touch_position = Some(tab.center());
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Right);
+        app.update();
+        let mut v = app.world_mut().resource_mut::<View>();
+        assert_eq!(v.project, active);
+        assert!(matches!(v.overlay, Some(ProjectMenu(1, _))));
+        assert_eq!(menus::rows(&v).len(), 5);
+        let rename = v
+            .boxes
+            .iter()
+            .find(|(_, a)| matches!(a, Show(RenameProject(1))))
+            .unwrap()
+            .0;
+        assert!((tab.max.y..tab.max.y + 20.).contains(&rename.min.y));
+        assert!(
+            v.boxes
+                .iter()
+                .any(|(_, a)| matches!(a, Show(Confirm(Edit::CloseProject(1)))))
+        );
+        v.open(RenameProject(1));
+        assert_eq!(v.input, "one");
+        v.open(Overlay::Project);
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .clear();
+        app.update();
+        let v = app.world().resource::<View>();
+        assert!(
+            v.boxes.iter().any(
+                |(r, a)| matches!(a, Show(RenameProject(id)) if *id == active) && r.min.y > 150.
+            )
+        );
+    }
+
     fn event(code: KeyCode, key: Key, text: &str) -> KeyboardInput {
         KeyboardInput {
             key_code: code,
@@ -723,6 +816,7 @@ mod tests {
     fn shortcuts_follow_the_recorder_and_keep_contextual_reload() {
         use KeyCode::*;
         let mut v = View::default();
+        v.state.workspace.settings.profiles.clear();
         let mut port = Port(Box::new(TestClient));
         let id = v
             .state
@@ -780,6 +874,7 @@ mod tests {
     #[test]
     fn vim_is_local_to_nonterminal_panes() {
         let mut v = View::default();
+        v.state.workspace.settings.profiles.clear();
         let mut port = Port(Box::new(TestClient));
         let term = v
             .state
@@ -813,6 +908,7 @@ mod tests {
     #[test]
     fn current_digits_target_the_active_card_and_all_keeps_its_scope() {
         let mut v = View::default();
+        v.state.workspace.settings.profiles.clear();
         let first = v
             .state
             .workspace
@@ -840,6 +936,7 @@ mod tests {
     #[test]
     fn find_on_quick_terminal_keeps_text_local_and_restores_focus() {
         let mut v = View::default();
+        v.state.workspace.settings.profiles.clear();
         let first = v
             .state
             .workspace
@@ -953,6 +1050,7 @@ mod tests {
     #[test]
     fn fast_minimap_chord_selects_nested_pane_without_shell_input() {
         let mut v = View::default();
+        v.state.workspace.settings.profiles.clear();
         let first = v
             .state
             .workspace

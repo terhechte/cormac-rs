@@ -40,6 +40,7 @@ async fn busy_workspace_reconnects() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     let mut workspace = Workspace::default();
+    workspace.settings.profiles.clear();
     let mut shells = vec![
         workspace
             .edit(Edit::Project(root.display().to_string()))

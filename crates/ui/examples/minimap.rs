@@ -43,6 +43,7 @@ impl Client for Fixture {
 fn fixture() -> Fixture {
     let mut snapshot = Snapshot::default();
     let w = &mut snapshot.workspace;
+    w.settings.profiles.clear();
     w.settings.light = std::env::args().any(|a| a == "--light");
     let mut titles = HashMap::new();
     for (root, command, agent, review) in [
@@ -142,6 +143,8 @@ fn main() {
     );
     std::fs::create_dir_all(&out).unwrap();
     let mut app = cormac_ui::workspace_app(fixture());
+    #[cfg(target_os = "macos")]
+    cormac_ui::use_embedded_settings(&mut app);
     // A fixed-size render target keeps captures independent of display DPI,
     // occlusion and window-server presentation.
     use bevy::{
