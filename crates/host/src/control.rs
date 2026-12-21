@@ -46,6 +46,12 @@ impl Endpoint {
             fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700))?;
             // A login shell can put the Swift installation ahead of the session PATH.
             fs::hard_link(&wrapper, directory.path().join("cormac-rs"))?;
+            let browser = directory.path().join("cormac-browser");
+            fs::write(
+                &browser,
+                "#!/bin/sh\nexec \"$CORMAC_BIN\" --ctl browser \"$@\"\n",
+            )?;
+            fs::set_permissions(&browser, fs::Permissions::from_mode(0o700))?;
             (directory, path, listener)
         };
         #[cfg(windows)]
@@ -229,5 +235,13 @@ pub fn invoke_at(profile: &Path, socket: Option<PathBuf>, mut args: Vec<String>)
         };
         Ok(serde_json::from_slice(&bytes)?)
     };
-    run().unwrap_or_else(|e| envelope(Err(format!("Cannot contact Cormac for this profile: {e}"))))
+    let response = run()
+        .unwrap_or_else(|e| envelope(Err(format!("Cannot contact Cormac for this profile: {e}"))));
+    if args.first().is_some_and(|s| s == "browser")
+        && args.get(1).is_some_and(|s| s == "screenshot")
+        && response["ok"] == true
+    {
+        return envelope(actions::save_screenshot(args, &response["result"]));
+    }
+    response
 }

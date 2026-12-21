@@ -108,6 +108,7 @@ class Page {
         this.back.onclick = () => this.go(-1);
         this.forward.onclick = () => this.go(1);
         this.reload.onclick = () => {
+            this.retries = 0;
             if (this.socket?.readyState === WebSocket.OPEN) this.send({type:"reload"});
             else this.load();
         };
@@ -148,7 +149,19 @@ class Page {
         if (!this.active && !this.root.hidden) this.emit("activate");
     }
 
-    place({url, bounds, active, light, vim, normal}) {
+    place({url, profile, bounds, active, light, vim, normal}) {
+        if (this.profile !== profile) {
+            this.disconnect();
+            this.profile = profile;
+            this.chosen = !!profile;
+            this.mode = profile ? "host" : "embed";
+            this.embed.disabled = !!profile;
+            this.embed.title = profile ? "Choose Auto in the card profile menu to use Embed" : "Embed on this device";
+            this.model = undefined;
+            this.pending = [];
+            this.history = [];
+            this.cursor = -1;
+        }
         this.vim = vim;
         if (normal && bounds) document.querySelector("canvas").focus();
         const focus = active && !this.active;
@@ -194,6 +207,8 @@ class Page {
                 target.hostname.endsWith(".localhost") || /^127\.\d+\.\d+\.\d+$/.test(target.hostname);
             const search = target.hostname === "duckduckgo.com";
             this.mode = local || search ? "host" : "embed";
+            // Keep a host session on the host through redirects to other sites.
+            if (this.mode === "host") this.chosen = true;
         }
         this.url = url;
         this.field.value = url;
@@ -201,8 +216,9 @@ class Page {
             this.history.splice(++this.cursor, Infinity, url);
         }
         if (this.mode === "host" && target && this.socket?.readyState === WebSocket.OPEN) {
-            this.status("Navigating on host…");
-            this.send({type:"navigate", url});
+            // The workspace command navigates the shared renderer once. A
+            // model update may also be a redirect or an in-page navigation.
+            this.status();
         } else this.load();
     }
 
@@ -226,7 +242,7 @@ class Page {
         const host = this.mode === "host";
         this.footer.classList.toggle("live", host && !this.image.hidden);
         this.footer.querySelector("span").textContent = text ??
-            (host ? "Host browser  ·  Temporary profile" : "Embedded on this device");
+            (host ? "Shared Host  ·  " + (this.profile === "temporary" || !this.profile ? "Temporary" : "Profile " + this.profile) : "Embedded on this device");
         this.tryHost.hidden = host || !this.frame;
     }
 
@@ -255,7 +271,7 @@ class Page {
         } else if (!checked(this.url)) {
             this.note("Address unavailable", "Use an HTTP or HTTPS address. To preview local files, run a development server in a terminal.");
         } else if (host) {
-            this.note("Connecting to host…", "Starting a temporary browser on the workspace host.");
+            this.note("Connecting to host…", "Joining this pane’s browser on the workspace host.");
             this.resume();
         } else {
             const frame = this.frame = document.createElement("iframe");
@@ -299,10 +315,11 @@ class Page {
             if (ws !== this.socket) return;
             this.measure();
             this.send({type:"visible", visible:this.visible});
-            this.send({type:"navigate", url:this.url});
+            this.status("Joining Host session…");
         };
         ws.onmessage = ({data}) => {
             if (ws !== this.socket) return;
+            this.retries = 0;
             if (typeof data === "string") {
                 const msg = JSON.parse(data);
                 if (msg.error) {
@@ -326,7 +343,15 @@ class Page {
             }
         };
         ws.onclose = () => {
-            if (ws === this.socket) this.failure("Reload to start a new session or switch to Embed.");
+            if (ws !== this.socket) return;
+            this.disconnect();
+            if ((this.retries ?? 0) >= 3) {
+                this.failure("Reload to reconnect to this pane.");
+                return;
+            }
+            this.retries = (this.retries ?? 0) + 1;
+            this.status("Reconnecting to Host…");
+            this.retry = setTimeout(() => this.resume(), 500 * this.retries);
         };
     }
 
@@ -338,6 +363,7 @@ class Page {
     }
 
     disconnect() {
+        clearTimeout(this.retry);
         this.socket?.close();
         this.socket = null;
         if (this.mode === "host") {

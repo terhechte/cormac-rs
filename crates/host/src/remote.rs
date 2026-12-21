@@ -1,9 +1,9 @@
-//! A browser pane owns one isolated renderer for the lifetime of its socket.
+//! A browser pane owns one isolated renderer across viewer disconnects.
 //! The wire protocol contains user actions, page state and JPEG frames only.
 //! Engine-specific commands and process handles stay on the host.
 use super::*;
 use axum::extract::ws::Message;
-use tokio::{sync::Semaphore, time::timeout};
+use tokio::time::timeout;
 
 mod chromium;
 #[cfg(unix)]
@@ -13,26 +13,18 @@ mod unix;
 mod windows;
 use cormac_core::browser::{Action, Output, Pointer};
 
-/// Engine boundary. Platform implementations consume the same typed input and
-/// emit the same frames, regardless of how the platform starts the renderer.
-pub(super) struct Session {
-    input: mpsc::Receiver<Action>,
-    output: mpsc::Sender<Output>,
-}
-impl Session {
-    async fn run(self) -> std::io::Result<()> {
-        #[cfg(unix)]
-        let (_process, input, output) = unix::spawn()?;
-        #[cfg(windows)]
-        let (_process, input, output) = windows::spawn()?;
-        chromium::run(self, input, output).await
-    }
+mod hub;
+mod pool;
+pub(crate) use hub::Session;
+use hub::{Desktop, Hub, Work, connect};
+pub(crate) use pool::Pool;
+use pool::Profile;
+pub(crate) type ReplyTx = oneshot::Sender<Result<serde_json::Value, String>>;
+pub(crate) enum Automation {
+    Script(String),
+    Screenshot,
 }
 
-struct Desktop {
-    input: mpsc::Sender<Action>,
-    output: mpsc::Receiver<Output>,
-}
 impl cormac_core::browser::Channel for Desktop {
     fn send(&self, event: Action) {
         if let Action::Navigate { url } = &event
@@ -43,36 +35,23 @@ impl cormac_core::browser::Channel for Desktop {
         let _ = self.input.try_send(event);
     }
     fn poll(&mut self) -> Option<Output> {
-        self.output.try_recv().ok()
+        let changed = self.page.borrow().has_changed();
+        if changed && let Some(event) = self.page.borrow_and_update().clone() {
+            return Some(event);
+        }
+        if self.frame.borrow().has_changed() {
+            return self
+                .frame
+                .borrow_and_update()
+                .as_deref()
+                .cloned()
+                .map(Output::Frame);
+        }
+        None
     }
 }
-pub(super) fn desktop(service: &Service) -> Box<dyn cormac_core::browser::Channel> {
-    let (tx, input) = mpsc::channel(128);
-    let (output, rx) = mpsc::channel(3);
-    let _ = service.tx.send(Signal::Browser(Session { input, output }));
-    Box::new(Desktop {
-        input: tx,
-        output: rx,
-    })
-}
-pub(super) fn start(session: Session, slots: Arc<Semaphore>) {
-    tokio::spawn(async move {
-        let sender = session.output.clone();
-        let Ok(_permit) = slots.try_acquire_owned() else {
-            let _ = sender
-                .send(Output::Error(
-                    "Four browser sessions are open. Close a browser card and retry.".into(),
-                ))
-                .await;
-            return;
-        };
-        tokio::select! {
-            _=sender.closed()=>{},
-            res=session.run()=>if let Err(err)=res {
-                let _=sender.send(Output::Error(err.to_string())).await;
-            },
-        }
-    });
+pub(super) fn desktop(service: &Service, pane: Id) -> Box<dyn cormac_core::browser::Channel> {
+    Box::new(connect(service, pane))
 }
 
 fn message(event: Output) -> Message {
@@ -92,57 +71,52 @@ fn message(event: Output) -> Message {
     Message::Text(body.to_string().into())
 }
 
-pub(super) async fn serve(
-    mut socket: wire::Socket,
-    mut states: watch::Receiver<Arc<Snapshot>>,
-    pane: Id,
-    slots: Arc<Semaphore>,
-) {
-    let exists = |state: &Snapshot| {
-        matches!(
-            state.workspace.pane(pane).and_then(|p| p.content.as_ref()),
-            Some(PaneContent::Browser(_))
-        )
-    };
-    if !exists(&states.borrow_and_update()) {
+pub(super) async fn serve(mut socket: wire::Socket, service: Service, pane: Id) {
+    if !matches!(
+        service
+            .states
+            .borrow()
+            .workspace
+            .pane(pane)
+            .and_then(|p| p.content.as_ref()),
+        Some(PaneContent::Browser(_))
+    ) {
         return;
     }
-    let Ok(_slot) = slots.try_acquire_owned() else {
-        let _ = socket
-            .send(message(Output::Error(
-                "Four Host panes are already running. Close one or switch it to Embed.".into(),
-            )))
-            .await;
-        return;
-    };
-    let (tx, input) = mpsc::channel(128);
-    let (output, mut rx) = mpsc::channel(3);
-    let session = Session { input, output }.run();
-    tokio::pin!(session);
+    let Desktop {
+        input: tx,
+        mut page,
+        mut frame,
+    } = connect(&service, pane);
     loop {
-        tokio::select! {
-            result = &mut session => {
-                if let Err(e) = result {
-                    let _ = socket.send(message(Output::Error(e.to_string()))).await;
-                }
-                break
+        let event = tokio::select! {
+            biased;
+            changed=page.changed()=>{
+                if changed.is_err(){break}
+                page.borrow_and_update().clone()
             }
-            changed = states.changed() => {
-                if changed.is_err() || !exists(&states.borrow_and_update()) { break }
-            }
-            event = rx.recv() => {
-                let Some(event) = event else { break };
-                if !matches!(timeout(Duration::from_secs(5),socket.send(message(event))).await, Ok(Ok(()))) { break }
+            changed=frame.changed()=>{
+                if changed.is_err(){break}
+                frame.borrow_and_update().as_deref().cloned().map(Output::Frame)
             }
             msg = socket.recv() => match msg {
                 Some(Ok(Message::Text(data))) => {
                     let Ok(action) = serde_json::from_str::<Action>(&data) else { break };
                     if let Action::Navigate { url } = &action && web_address(url).is_none() { break }
                     if tx.try_send(action).is_err() { break }
+                    None
                 }
-                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => None,
                 _ => break,
             }
+        };
+        if let Some(event) = event
+            && !matches!(
+                timeout(Duration::from_secs(5), socket.send(message(event))).await,
+                Ok(Ok(()))
+            )
+        {
+            break;
         }
     }
 }
@@ -154,6 +128,8 @@ mod tests {
     fn only_typed_browser_input_is_accepted() {
         for s in [
             r#"{"type":"command","method":"anything"}"#,
+            r#"{"type":"evaluate","text":"document.title"}"#,
+            r#"{"type":"screenshot","path":"/tmp/x"}"#,
             r#"{"type":"navigate","extra":{},"url":"http://example.test/"}"#,
             r#"{"type":"resize","width":-1,"height":800}"#,
         ] {

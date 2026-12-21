@@ -2,7 +2,9 @@
 //! to running agents, activity, errors or indexing progress.
 use super::*;
 
-pub const WIRE_VERSION: u32 = 2;
+// Host browser attachment now resumes the existing page. A v2 viewer
+// navigates on every connection and would reset another viewer's live form.
+pub const WIRE_VERSION: u32 = 3;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Delta {

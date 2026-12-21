@@ -17,13 +17,19 @@ impl Plugin for BrowserPlugin {
     }
 }
 #[derive(Default, Resource)]
-struct Pages(HashMap<Id, Page>);
+pub(super) struct Pages(HashMap<Id, Page>);
+#[cfg(all(target_os = "macos", not(feature = "portable")))]
+impl Pages {
+    pub(super) fn metadata(&self) -> impl Iterator<Item = (Id, DesktopPage)> + '_ {
+        self.0.iter().map(|(id, p)| (*id, p.state.clone()))
+    }
+}
 struct Page {
     link: Box<dyn Channel>,
     state: DesktopPage,
     url: String,
     size: Option<(u16, u16, u8)>,
-    pending: Vec<String>,
+    profile: Option<String>,
     texture: Handle<Image>,
     entity: Entity,
     failed: bool,
@@ -95,14 +101,18 @@ fn update(
     let mut list = HashMap::new();
     for p in &v.state.workspace.projects {
         for pane in p.panes() {
-            if let Some(PaneContent::Browser(url)) = &pane.content {
-                list.insert(pane.id, url.clone());
+            if let Some(PaneContent::Browser(url)) = &pane.content
+                && use_host_browser(pane)
+            {
+                list.insert(pane.id, (url.clone(), pane.browser_profile.clone()));
             }
         }
     }
     pages.0.retain(|id, page| {
-        if list.get(id).is_none_or(|url| {
-            page.failed && (&page.url != url || motion == Some((*id, vim::Motion::Reload)))
+        if list.get(id).is_none_or(|(url, profile)| {
+            profile != &page.profile
+                || cormac_core::web_address(url).is_none()
+                || page.failed && (&page.url != url || motion == Some((*id, vim::Motion::Reload)))
         }) {
             commands.entity(page.entity).despawn();
             false
@@ -110,8 +120,9 @@ fn update(
             true
         }
     });
+    #[cfg(not(all(target_os = "macos", not(feature = "portable"))))]
     let mut metadata = HashMap::new();
-    for (id, url) in list {
+    for (id, (url, profile)) in list {
         let area = v
             .positions
             .get(&id)
@@ -124,7 +135,7 @@ fn update(
             if cormac_core::web_address(&url).is_none() {
                 continue;
             }
-            let Some(link) = port.0.desktop_browser() else {
+            let Some(link) = port.0.desktop_browser(id) else {
                 continue;
             };
             let texture = assets.add(images::texture(1, 1, vec![23, 24, 28, 255]));
@@ -141,7 +152,7 @@ fn update(
                 link,
                 state: default(),
                 size: None,
-                pending: vec![],
+                profile,
                 url: String::new(),
                 failed: false,
                 last_cursor: None,
@@ -151,15 +162,7 @@ fn update(
         page.show(area, window.scale_factor().round() as u8);
         if url != page.url && cormac_core::web_address(&url).is_some() {
             page.url = url.clone();
-            // Host snapshots may coalesce multiple in-page navigations. Do
-            // not reload an echoed URL or undo a redirect while awaiting it.
-            if let Some(i) = page.pending.iter().rposition(|u| u == &url) {
-                page.pending.drain(..=i);
-            } else {
-                page.pending.clear();
-                page.state.loading = true;
-                page.link.send(Input::Navigate { url });
-            }
+            page.state.loading = page.state.title.is_empty();
         }
         if let Some((target, motion)) = motion
             && target == id
@@ -176,7 +179,7 @@ fn update(
                     v.error(e);
                 }
                 Output::Page {
-                    url,
+                    url: _,
                     title,
                     back,
                     forward,
@@ -191,15 +194,6 @@ fn update(
                         forward,
                         loading: false,
                     };
-                    if &url != page.pending.last().unwrap_or(&page.url)
-                        && cormac_core::web_address(&url).is_some()
-                    {
-                        if page.pending.len() >= 32 {
-                            page.pending.remove(0);
-                        }
-                        page.pending.push(url.clone());
-                        v.request(&mut port, Command::Navigate(id, PaneContent::Browser(url)));
-                    }
                 }
             }
         }
@@ -225,8 +219,10 @@ fn update(
                 ..default()
             });
         commands.entity(page.entity).insert(node);
+        #[cfg(not(all(target_os = "macos", not(feature = "portable"))))]
         metadata.insert(id, page.state.clone());
     }
+    #[cfg(not(all(target_os = "macos", not(feature = "portable"))))]
     port.0.desktop_pages(metadata);
 }
 fn interact(
@@ -243,18 +239,23 @@ fn interact(
         + 2 * held.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]) as u8
         + 8 * held.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) as u8;
     let active = v.active();
+    let command = if cfg!(target_os = "macos") {
+        held.any_pressed([KeyCode::SuperLeft, KeyCode::SuperRight])
+    } else {
+        modifiers == 2
+    };
     if enabled && let Some(page) = pages.0.get(&active) {
         for event in keys.read() {
             let down = event.state.is_pressed();
-            if down && modifiers == 2 && event.key_code == KeyCode::KeyL {
+            if down && command && event.key_code == KeyCode::KeyL {
                 v.open(Overlay::MacPath(PathUse::Address(active)));
                 break;
             }
-            if down && modifiers & 2 != 0 && event.key_code == KeyCode::KeyR {
+            if down && command && event.key_code == KeyCode::KeyR {
                 page.motion(vim::Motion::Reload);
                 continue;
             }
-            if down && modifiers == 2 && event.key_code == KeyCode::KeyV {
+            if down && command && event.key_code == KeyCode::KeyV {
                 page.link.send(Input::Paste {
                     text: input::paste(),
                 });

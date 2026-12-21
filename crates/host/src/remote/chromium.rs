@@ -1,5 +1,5 @@
-//! Control a disposable Chromium instance through inherited pipes. No debugging
-//! port, profile reuse, extensions, or changes to the platform sandbox.
+//! Control a pane-owned Chromium instance through inherited pipes. No debugging
+//! port, extensions, or changes to the platform sandbox.
 use super::*;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
@@ -29,7 +29,7 @@ impl<W: AsyncWrite + Unpin, R: AsyncRead + Unpin> Renderer<W, R> {
             history: vec![],
             current: 0,
             size: (880, 640),
-            visible: true,
+            visible: false,
         }
     }
 
@@ -229,7 +229,7 @@ impl<W: AsyncWrite + Unpin, R: AsyncRead + Unpin> Renderer<W, R> {
         Ok(())
     }
 
-    async fn event(&mut self, msg: Value, output: &mpsc::Sender<Output>) -> Result<()> {
+    async fn event(&mut self, msg: Value, output: &mut Hub) -> Result<()> {
         let p = &msg["params"];
         match msg["method"].as_str() {
             Some("Page.screencastFrame") => {
@@ -237,7 +237,7 @@ impl<W: AsyncWrite + Unpin, R: AsyncRead + Unpin> Renderer<W, R> {
                     && let Some(data) = p["data"].as_str()
                 {
                     let bytes = STANDARD.decode(data).map_err(Error::other)?;
-                    let _ = output.send(Output::Frame(bytes)).await;
+                    output.emit(Output::Frame(bytes));
                 }
                 self.send(
                     "Page.screencastFrameAck",
@@ -277,33 +277,93 @@ impl<W: AsyncWrite + Unpin, R: AsyncRead + Unpin> Renderer<W, R> {
                     .chars()
                     .take(160)
                     .collect();
-                let _ = output
-                    .send(Output::Page {
-                        url: url.into(),
-                        title,
-                        back: self.current > 0 && entries[self.current - 1]["url"] != "about:blank",
-                        forward: self.current + 1 < entries.len(),
-                    })
-                    .await;
+                output.emit(Output::Page {
+                    url: url.into(),
+                    title,
+                    back: self.current > 0 && entries[self.current - 1]["url"] != "about:blank",
+                    forward: self.current + 1 < entries.len(),
+                });
             }
         }
         Ok(())
     }
+    async fn automate(&mut self, hub: &mut Hub, op: Automation) -> Result<Value> {
+        let id = match &op {
+            Automation::Script(expression) => {
+                self.send(
+                    "Runtime.evaluate",
+                    json!({
+                        "expression":expression, "returnByValue":true, "awaitPromise":true,
+                        "userGesture":true,"timeout":4000
+                    }),
+                )
+                .await?
+            }
+            Automation::Screenshot => {
+                self.send("Page.captureScreenshot", json!({"format":"png"}))
+                    .await?
+            }
+        };
+        loop {
+            let msg = self.read().await?;
+            if msg["id"] != id {
+                self.event(msg, hub).await?;
+                continue;
+            }
+            if let Some(error) = msg["error"]["message"].as_str() {
+                return Err(Error::other(error.to_owned()));
+            }
+            let result = &msg["result"];
+            if let Some(exception) = result.get("exceptionDetails") {
+                let error = exception["exception"]["description"]
+                    .as_str()
+                    .unwrap_or("JavaScript failed");
+                return Err(Error::other(error.to_owned()));
+            }
+            return Ok(match op {
+                Automation::Script(_) => result["result"]["value"].clone(),
+                Automation::Screenshot => json!({"png":result["data"]}),
+            });
+        }
+    }
+
+    async fn close(&mut self) {
+        self.session = None;
+        if self.send("Browser.close", json!({})).await.is_ok() {
+            while self.read().await.is_ok() {}
+        }
+    }
 }
 
 pub(super) async fn run(
-    mut session: Session,
+    hub: &mut Hub,
     input: impl AsyncWrite + Unpin,
     output: impl AsyncRead + Unpin,
+    initial: Option<String>,
 ) -> Result<()> {
     let mut browser = Renderer::new(input, output);
-    timeout(Duration::from_secs(12), browser.start()).await??;
+    timeout(Duration::from_secs(8), browser.start()).await??;
+    if let Some(url) = initial {
+        browser.action(Action::Navigate { url }).await?;
+    }
     loop {
         tokio::select! {
-            msg = browser.read() => browser.event(msg?, &session.output).await?,
-            action = session.input.recv() => {
-                let Some(action) = action else {return Ok(())};
-                browser.action(action).await?;
+            msg = browser.read() => browser.event(msg?, hub).await?,
+            work = hub.next() => match work {
+                None=>{
+                    let _=timeout(Duration::from_secs(3),browser.close()).await;
+                    return Ok(())
+                }
+                Some(Work::Navigate(url))=>browser.action(Action::Navigate{url}).await?,
+                Some(Work::Input(action))=>browser.action(action).await?,
+                Some(Work::Local(op,reply))=>{
+                    if reply.is_closed(){continue}
+                    let result=timeout(Duration::from_secs(6),browser.automate(hub,op)).await
+                        .map_err(|_|"Browser action timed out".to_string())
+                        .and_then(|res|res.map_err(|e|e.to_string()));
+                    let _=reply.send(result);
+                }
+                Some(Work::Attach(_))=>unreachable!(),
             }
         }
     }

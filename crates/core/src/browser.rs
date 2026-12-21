@@ -59,6 +59,15 @@ pub enum Button {
     None,
 }
 
+pub fn valid_profile(name: &str) -> bool {
+    (1..=32).contains(&name.len())
+        && name != "auto"
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'_'))
+}
+
+#[derive(Clone, Debug)]
 pub enum Output {
     Frame(Vec<u8>),
     Page {

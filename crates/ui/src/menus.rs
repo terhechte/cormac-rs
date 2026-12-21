@@ -251,6 +251,15 @@ pub fn rows(v: &View) -> Menu {
             );
         }
         Some(Card(id)) => {
+            if let Some(pane) = v.state.workspace.pane(*id)
+                && matches!(pane.content, Some(PaneContent::Browser(_)))
+            {
+                add(
+                    "Host browser profile…",
+                    pane.browser_profile.as_deref().unwrap_or("Auto"),
+                    Show(MacPath(PathUse::BrowserProfile(*id))),
+                );
+            }
             for (name, action) in [
                 ("Split top / bottom", Change(Edit::Split(*id, Axis::Rows))),
                 (
@@ -455,6 +464,19 @@ pub fn rows(v: &View) -> Menu {
         }
         #[cfg(not(target_arch = "wasm32"))]
         Some(MacPath(PathUse::ClientUrl)) => add("Save trusted client URL", "Return", Commit),
+        Some(MacPath(PathUse::BrowserProfile(id))) => {
+            add("Apply profile and restart page", "Return", Commit);
+            add(
+                "Temporary Host session",
+                "Until closed",
+                Change(Edit::BrowserProfile(*id, Some("temporary".into()))),
+            );
+            add(
+                "Use platform default",
+                "Auto",
+                Change(Edit::BrowserProfile(*id, None)),
+            );
+        }
         Some(MacPath(purpose)) => add(
             if matches!(purpose, PathUse::Attachment(_)) {
                 "Attach"
@@ -486,12 +508,9 @@ pub fn heading(v: &View, o: &Overlay) -> String {
         Profile => "ACP executable and arguments",
         Overlay::Project => "Project",
         RenameProject => "Project name",
-        #[cfg(any(
-            windows,
-            target_os = "linux",
-            all(target_os = "macos", feature = "portable")
-        ))]
+        #[cfg(not(target_arch = "wasm32"))]
         MacPath(PathUse::Address(_)) => "Address or search",
+        MacPath(PathUse::BrowserProfile(_)) => "Host browser profile",
         MacPath(PathUse::Project) => "Open folder on host",
         MacPath(PathUse::Image(_)) => "Preview image on host",
         MacPath(PathUse::Attachment(_)) => "Attach file from host",
@@ -560,11 +579,7 @@ impl View {
         let mut remember = false;
         self.dirty = true;
         match action {
-            #[cfg(any(
-                windows,
-                target_os = "linux",
-                all(target_os = "macos", feature = "portable")
-            ))]
+            #[cfg(not(target_arch = "wasm32"))]
             Browse(id, motion) => {
                 if motion == vim::Motion::Open {
                     self.open(MacPath(PathUse::Address(id)));
@@ -772,11 +787,7 @@ impl View {
                         }
                         return;
                     }
-                    #[cfg(any(
-                        windows,
-                        target_os = "linux",
-                        all(target_os = "macos", feature = "portable")
-                    ))]
+                    #[cfg(not(target_arch = "wasm32"))]
                     if let PathUse::Address(id) = purpose {
                         match cormac_core::browser_address(&self.input) {
                             Ok(url) if cormac_core::web_address(url.as_str()).is_some() => {
@@ -790,6 +801,19 @@ impl View {
                         }
                         return;
                     }
+                    if let PathUse::BrowserProfile(id) = purpose {
+                        let name = self.input.trim();
+                        let profile = (!matches!(name, "" | "auto")).then(|| name.to_owned());
+                        if let Some(name) = &profile
+                            && let Err(e) = self.state.workspace.check_browser_profile(id, name)
+                        {
+                            self.error(e);
+                            return;
+                        }
+                        self.edit(port, Edit::BrowserProfile(id, profile));
+                        self.close();
+                        return;
+                    }
                     let path = self.input.clone();
                     if !cormac_core::absolute_location(&path) {
                         self.error("Enter the full path on the host".into());
@@ -798,12 +822,9 @@ impl View {
                     match purpose {
                         #[cfg(not(target_arch = "wasm32"))]
                         PathUse::ClientUrl => unreachable!(),
-                        #[cfg(any(
-                            windows,
-                            target_os = "linux",
-                            all(target_os = "macos", feature = "portable")
-                        ))]
+                        #[cfg(not(target_arch = "wasm32"))]
                         PathUse::Address(_) => unreachable!(),
+                        PathUse::BrowserProfile(_) => unreachable!(),
                         PathUse::Project => self.edit(port, Edit::Project(path)),
                         PathUse::Attachment(id) => self.attach(id, path),
                         PathUse::Image(end) => {

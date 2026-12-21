@@ -530,7 +530,7 @@ async fn channel(
     });
     let socket = wire::Socket::Peer(tx, reader);
     if let Some(pane) = hello.pane {
-        remote::serve(socket, service.states, pane, service.slots).await;
+        remote::serve(socket, service, pane).await;
     } else {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);

@@ -781,6 +781,7 @@ fn events(
 
 fn layout(
     mut browsers: NonSendMut<Browsers>,
+    host_pages: Res<host_browser::Pages>,
     mut v: ResMut<View>,
     mut port: ResMut<Port>,
     window: Single<(&Window, &RawHandleWrapper), With<PrimaryWindow>>,
@@ -829,11 +830,16 @@ fn layout(
     route.shortcuts = browsers.shortcuts.clone();
     browsers.pages.retain(|id, _| {
         matches!(
-            ws.pane(*id).and_then(|p| p.content.as_ref()),
+            ws.pane(*id)
+                .filter(|p| !use_host_browser(p))
+                .and_then(|p| p.content.as_ref()),
             Some(PaneContent::Browser(_))
         )
     });
     for p in ws.projects.iter().flat_map(|p| p.panes()) {
+        if use_host_browser(p) {
+            continue;
+        }
         let Some(PaneContent::Browser(model)) = &p.content else {
             continue;
         };
@@ -910,6 +916,12 @@ fn layout(
                 },
             );
         }
+    }
+    for (id, info) in host_pages.metadata() {
+        if !info.title.is_empty() {
+            titles.insert(id, info.title.clone());
+        }
+        page_info.insert(id, info);
     }
     port.0.desktop_pages(page_info);
     if route.active.is_none() && before.is_some() {

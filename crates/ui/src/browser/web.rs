@@ -94,6 +94,7 @@ fn events(mut v: ResMut<View>, mut port: ResMut<Port>) {
 struct BrowserPane<'a> {
     id: String,
     url: &'a str,
+    profile: Option<&'a str>,
     bounds: Option<[f32; 4]>,
     active: bool,
     light: bool,
@@ -134,6 +135,7 @@ fn layout(v: Res<View>, mut previous: Local<String>) {
                 .map(|r| [r.min.x, r.min.y, r.width(), r.height()]);
             Some(BrowserPane {
                 id: p.id.to_string(),
+                profile: p.browser_profile.as_deref(),
                 url,
                 bounds,
                 active: p.id == v.active(),

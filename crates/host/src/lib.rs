@@ -32,7 +32,8 @@ pub use web::WebServer;
 type Shells = Arc<Mutex<HashMap<Id, NetworkShell>>>;
 type Saved = Arc<Mutex<BTreeMap<Id, String>>>;
 enum Signal {
-    Browser(remote::Session),
+    Browser(Id, remote::Session),
+    BrowserUrl(Id, u64, String),
     Control(
         Vec<String>,
         oneshot::Sender<Result<serde_json::Value, String>>,
@@ -50,7 +51,6 @@ pub struct Service {
     tx: mpsc::UnboundedSender<Signal>,
     states: watch::Receiver<Arc<Snapshot>>,
     frames: terminal::Streams,
-    slots: Arc<tokio::sync::Semaphore>,
 }
 pub struct Local {
     focus: watch::Receiver<Id>,
@@ -67,8 +67,8 @@ pub struct Local {
 }
 impl Client for Local {
     type Shell = NetworkShell;
-    fn desktop_browser(&mut self) -> Option<Box<dyn cormac_core::browser::Channel>> {
-        Some(remote::desktop(&self.service))
+    fn desktop_browser(&mut self, pane: Id) -> Option<Box<dyn cormac_core::browser::Channel>> {
+        Some(remote::desktop(&self.service, pane))
     }
     fn desktop_focus(&mut self) -> Option<Id> {
         self.focus
@@ -242,12 +242,7 @@ pub fn start(dir: PathBuf, root: PathBuf, scan: bool) -> Result<(Host, Local), S
     let (state_tx, states) = watch::channel(Arc::new(initial.clone()));
     let (tx, rx) = mpsc::unbounded_channel();
     let frames = terminal::Streams::new();
-    let service = Service {
-        tx,
-        states,
-        frames,
-        slots: Arc::new(tokio::sync::Semaphore::new(4)),
-    };
+    let service = Service { tx, states, frames };
     let shells = Shells::default();
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -281,6 +276,7 @@ pub fn start(dir: PathBuf, root: PathBuf, scan: bool) -> Result<(Host, Local), S
         states: state_tx,
         shells,
         saved,
+        browsers: remote::Pool::default(),
         agents: HashMap::new(),
         terminals: HashMap::new(),
         serial: 1,
@@ -343,6 +339,7 @@ struct Actor {
     states: watch::Sender<Arc<Snapshot>>,
     shells: Shells,
     saved: Saved,
+    browsers: remote::Pool,
     agents: HashMap<Id, Worker>,
     terminals: HashMap<Id, (u64, terminal::Terminal)>,
     serial: u64,
@@ -416,6 +413,7 @@ impl Actor {
         Ok(())
     }
     fn clean(&mut self) {
+        self.browsers.clean(&self.state.workspace);
         let keep = |id: &Id| self.state.workspace.parent(*id).is_some();
         self.shells.lock().unwrap().retain(|id, _| keep(id));
         self.saved.lock().unwrap().retain(|id, _| keep(id));
@@ -446,7 +444,10 @@ impl Actor {
         match cmd {
             Command::Change { revision, edit } => return self.change(revision, edit),
             Command::Navigate(id, to) => {
-                self.state.workspace.navigate(id, to)?;
+                self.state.workspace.navigate(id, to.clone())?;
+                if let PaneContent::Browser(url) = to {
+                    self.browsers.navigate(id, url);
+                }
                 self.dirty();
             }
             Command::Remember(p, id) => {
@@ -789,11 +790,19 @@ impl Actor {
                     if changed{self.publish();changed=false}
                 }
                 signal=rx.recv()=>match signal{
-                    Some(Signal::Browser(session))=>remote::start(session,self.service.slots.clone()),
+                    Some(Signal::Browser(id,session))=>self.attach_browser(id,session),
+                    Some(Signal::BrowserUrl(id, generation, url))=>{
+                        let to=PaneContent::Browser(url);
+                        if self.browsers.current(id,generation) && self.state.workspace.pane(id).and_then(|p|p.content.as_ref())!=Some(&to) && self.state.workspace.navigate(id,to).is_ok(){
+                            self.dirty();
+                            changed=true;
+                        }
+                    }
                     Some(Signal::Control(args,result))=>{
-                        let response=self.dispatch_inner(args);
+                        let mut result=Some(result);
+                        let response=self.dispatch_inner(args,&mut result);
                         if response.is_ok(){self.publish();}
-                        let _=result.send(response);
+                        if let Some(result)=result {let _=result.send(response);}
                     }
                     Some(Signal::Catalog(done))=>self.finish_catalog(done),
                     Some(Signal::Call(client,req,reply))=>self.call(client,req,reply),
@@ -809,6 +818,7 @@ impl Actor {
             }
         }
         stop.store(true, Ordering::Relaxed);
+        self.browsers.shutdown().await;
         self.agents.clear();
         self.terminals.clear();
         self.flush(true);

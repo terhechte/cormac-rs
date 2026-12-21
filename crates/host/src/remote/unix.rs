@@ -9,7 +9,7 @@ use std::{
 };
 use tokio::net::UnixStream;
 
-fn executable() -> Result<PathBuf> {
+pub(super) fn executable() -> Result<PathBuf> {
     let candidate = std::env::var_os("CORMAC_CHROMIUM").map(PathBuf::from);
     if let Some(path) = candidate {
         if path.is_absolute() && path.is_file() {
@@ -38,8 +38,8 @@ fn executable() -> Result<PathBuf> {
 }
 
 pub(super) struct Process {
-    child: Child,
-    _profile: tempfile::TempDir,
+    pub(super) child: Child,
+    _profile: super::Profile,
 }
 
 impl Drop for Process {
@@ -49,11 +49,8 @@ impl Drop for Process {
     }
 }
 
-pub(super) fn spawn() -> Result<(Process, UnixStream, UnixStream)> {
+pub(super) fn spawn(profile: super::Profile) -> Result<(Process, UnixStream, UnixStream)> {
     let program = executable()?;
-    let profile = tempfile::Builder::new()
-        .prefix("cormac-browser-")
-        .tempdir()?;
     let (input, read) = Socket::pair()?;
     let (write, output) = Socket::pair()?;
     input.set_nonblocking(true)?;
@@ -71,7 +68,6 @@ pub(super) fn spawn() -> Result<(Process, UnixStream, UnixStream)> {
             "--disable-extensions",
             "--disable-component-update",
             "--remote-debugging-pipe",
-            "--password-store=basic",
         ])
         .arg(format!("--user-data-dir={}", profile.path().display()))
         .arg("about:blank")

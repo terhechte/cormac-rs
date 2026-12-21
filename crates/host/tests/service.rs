@@ -846,6 +846,20 @@ fn control_socket_routes_commands_to_only_its_profile() {
         send(&["browser", "navigate", "javascript:bad()"])["ok"],
         false
     );
+    assert_eq!(send(&["browser", "profile", "work"])["ok"], true);
+    assert_eq!(send(&["browser", "list"])["result"][0]["profile"], "work");
+    assert_eq!(
+        send(&["browser", "open", "localhost:8080", "--profile", "work"])["ok"],
+        false
+    );
+    assert_eq!(send(&["browser", "profile", "../unsafe"])["ok"], false);
+    assert_eq!(send(&["browser", "state"])["result"]["profile"], "work");
+    assert_eq!(send(&["browser", "close", "--pane", "5"])["ok"], false);
+    assert_eq!(send(&["browser", "profile", "auto"])["ok"], true);
+    assert_eq!(
+        send(&["browser", "evaluate", "document.title"])["ok"],
+        false
+    );
     assert_eq!(send(&["close_card", "--card", "4"])["ok"], false);
     assert_eq!(send(&["close_card", "--card", "4", "--yes"])["ok"], true);
     assert_eq!(send(&["focus_pane", "--pane", "5"])["ok"], false);

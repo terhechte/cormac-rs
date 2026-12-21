@@ -179,6 +179,9 @@ pub struct Pane {
     pub agent: Option<Agent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content: Option<PaneContent>,
+    /// None selects the platform default. An explicit name pins this pane to Host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_profile: Option<String>,
     /// An explicit working directory for a terminal launched from a file browser.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
@@ -324,6 +327,7 @@ impl Tree {
                         id: new,
                         agent: None,
                         content: None,
+                        browser_profile: None,
                         cwd: None,
                     })),
                 }
@@ -551,6 +555,7 @@ pub enum Edit {
     },
     Quick(Id),
     Split(Id, Axis),
+    BrowserProfile(Id, Option<String>),
     ClosePane(Id),
     CloseCard(Id),
     Move(Id, i32),
@@ -582,6 +587,21 @@ impl Workspace {
             .flat_map(|p| &p.cards)
             .find_map(|c| c.tree.pane(id))
     }
+    pub fn check_browser_profile(&self, id: Id, name: &str) -> Result<(), String> {
+        if !browser::valid_profile(name) {
+            return Err("Use 1–32 lowercase letters, digits, - or _ for the Host profile".into());
+        }
+        if name != "temporary"
+            && self
+                .projects
+                .iter()
+                .flat_map(|p| p.panes())
+                .any(|p| p.id != id && p.browser_profile.as_deref() == Some(name))
+        {
+            return Err("That profile is already assigned to another browser pane".into());
+        }
+        Ok(())
+    }
     /// Navigation changes the content of a pane without invalidating layout edits.
     pub fn navigate(&mut self, id: Id, to: PaneContent) -> Result<(), String> {
         to.validate()?;
@@ -610,6 +630,7 @@ impl Workspace {
             .find_map(|c| c.tree.pane_mut(id))
     }
     pub fn valid(&self) -> bool {
+        let mut profiles = HashSet::new();
         let mut ids = HashSet::new();
         let mut add = |id| id != 0 && id < self.next && ids.insert(id);
         self.version == VERSION
@@ -626,6 +647,11 @@ impl Workspace {
                         add(c.id)
                             && leaves.iter().all(|l| {
                                 add(l.id)
+                                    && l.browser_profile.as_deref().is_none_or(|name| {
+                                        matches!(l.content, Some(PaneContent::Browser(_)))
+                                            && browser::valid_profile(name)
+                                            && (name == "temporary" || profiles.insert(name))
+                                    })
                                     && match (&l.content, &l.agent, &l.cwd) {
                                         (Some(doc), None, None) => doc.validate().is_ok(),
                                         (None, None, Some(path)) => absolute_location(path),
@@ -656,6 +682,16 @@ impl Workspace {
         let new = self.next;
         let mut focus = None;
         match e {
+            BrowserProfile(id, profile) => {
+                if let Some(name) = profile.as_deref() {
+                    self.check_browser_profile(id, name)?;
+                }
+                let pane = self.pane_mut(id).ok_or(missing)?;
+                if !matches!(pane.content, Some(PaneContent::Browser(_))) {
+                    return Err("Select a web pane".into());
+                }
+                pane.browser_profile = profile;
+            }
             ClearRecent => self.recent.clear(),
             Project(root) => {
                 self.recent.retain(|p| p != &root);
@@ -782,6 +818,7 @@ impl Workspace {
                                     id: new + 1,
                                     agent,
                                     content,
+                                    browser_profile: None,
                                     cwd,
                                 }),
                             },
@@ -1115,7 +1152,7 @@ pub struct DesktopPage {
 
 /// Native and remote clients implement this interface without platform dependencies in core.
 pub trait Client: Send + Sync + 'static {
-    fn desktop_browser(&mut self) -> Option<Box<dyn browser::Channel>> {
+    fn desktop_browser(&mut self, _pane: Id) -> Option<Box<dyn browser::Channel>> {
         None
     }
     type Shell;
@@ -1200,6 +1237,54 @@ mod tests {
         );
     }
 
+    #[test]
+    fn host_profiles_are_opt_in_and_exclusive_across_the_workspace() {
+        let mut w = Workspace::default();
+        w.edit(Edit::Project("/test".into())).unwrap();
+        let mut open = || {
+            w.edit(Edit::Open {
+                project: 1,
+                after: None,
+                content: PaneContent::Browser(String::new()),
+            })
+            .unwrap()
+            .unwrap()
+        };
+        let first = open();
+        let second = open();
+        let legacy = serde_json::to_string(&w).unwrap();
+        assert!(!legacy.contains("browser_profile"));
+        assert_eq!(serde_json::from_str::<Workspace>(&legacy).unwrap(), w);
+        for bad in [
+            "",
+            "auto",
+            ".",
+            "../work",
+            "a/b",
+            "a b",
+            "WORK",
+            "123456789012345678901234567890123",
+        ] {
+            assert!(
+                w.edit(Edit::BrowserProfile(first, Some(bad.into())))
+                    .is_err()
+            );
+        }
+        let set = |id, name: &str| Edit::BrowserProfile(id, Some(name.into()));
+        assert!(w.edit(set(3, "name")).is_err());
+        w.edit(set(first, "work-1")).unwrap();
+        assert!(w.edit(set(second, "work-1")).is_err());
+        assert!(w.valid());
+        let mut damaged = w.clone();
+        damaged.pane_mut(second).unwrap().browser_profile = Some("work-1".into());
+        assert!(!damaged.valid());
+        w.edit(set(first, "temporary")).unwrap();
+        w.edit(set(second, "temporary")).unwrap();
+        assert!(w.valid());
+        w.edit(Edit::BrowserProfile(first, None)).unwrap();
+        w.edit(set(second, "work-1")).unwrap();
+        assert!(w.valid());
+    }
     #[test]
     fn only_validated_web_urls_can_reach_a_host_browser() {
         for input in [

@@ -568,12 +568,8 @@ fn pane(c: &mut Canvas, v: &mut View, tree: &Tree, r: Rect, path: &mut Vec<bool>
                 );
                 content.min.y += 32.;
             } else if let Some(PaneContent::Browser(_)) = &p.content {
-                #[cfg(any(
-                    windows,
-                    target_os = "linux",
-                    all(target_os = "macos", feature = "portable")
-                ))]
-                {
+                #[cfg(not(target_arch = "wasm32"))]
+                if use_host_browser(p) {
                     let y = r.min.y + 3.;
                     let x = r.min.x + 4.;
                     for (n, (title, motion)) in [
@@ -761,6 +757,8 @@ fn overlay(c: &mut Canvas, v: &mut View, o: &Overlay) {
                 "File or folder name…".into()
             } else if matches!(o, Recent) {
                 "Filter recent folders…".into()
+            } else if matches!(o, MacPath(PathUse::BrowserProfile(_))) {
+                "Name to save logins, temporary, or auto".into()
             } else if matches!(o, MacPath(_)) {
                 #[cfg(not(target_arch = "wasm32"))]
                 let client_url = matches!(o, MacPath(PathUse::ClientUrl));
@@ -769,20 +767,13 @@ fn overlay(c: &mut Canvas, v: &mut View, o: &Overlay) {
                 if client_url {
                     "https://your-site.example/cormac/".into()
                 } else {
-                    #[cfg(any(
-                        windows,
-                        target_os = "linux",
-                        all(target_os = "macos", feature = "portable")
-                    ))]
+                    #[cfg(not(target_arch = "wasm32"))]
                     if matches!(o, MacPath(PathUse::Address(_))) {
                         "URL, localhost:3000 or search…".into()
                     } else {
                         "Absolute path on the host".into()
                     }
-                    #[cfg(any(
-                        target_arch = "wasm32",
-                        all(target_os = "macos", not(feature = "portable"))
-                    ))]
+                    #[cfg(target_arch = "wasm32")]
                     "Absolute path on the host".into()
                 }
             } else {

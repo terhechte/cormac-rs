@@ -2,13 +2,13 @@
 #[cfg(not(target_arch = "wasm32"))]
 mod access;
 mod agents;
-#[cfg(any(
-    windows,
-    target_os = "linux",
-    all(target_os = "macos", feature = "portable")
-))]
+#[cfg(not(target_arch = "wasm32"))]
 #[path = "browser/desktop.rs"]
-mod browser;
+mod host_browser;
+#[cfg(not(target_arch = "wasm32"))]
+fn use_host_browser(pane: &cormac_core::Pane) -> bool {
+    !cfg!(all(target_os = "macos", not(feature = "portable"))) || pane.browser_profile.is_some()
+}
 #[cfg(all(target_os = "macos", not(feature = "portable")))]
 mod browser;
 #[cfg(target_arch = "wasm32")]
@@ -63,11 +63,7 @@ struct View {
     vim: vim::State,
     #[cfg(not(target_arch = "wasm32"))]
     web_enabled: bool,
-    #[cfg(any(
-        windows,
-        target_os = "linux",
-        all(target_os = "macos", feature = "portable")
-    ))]
+    #[cfg(not(target_arch = "wasm32"))]
     browser_motion: Option<(Id, vim::Motion)>,
     #[cfg(not(target_arch = "wasm32"))]
     devices: cormac_core::Devices,
@@ -152,15 +148,12 @@ enum Overlay {
 #[derive(Clone, Copy, Debug)]
 enum PathUse {
     Project,
+    BrowserProfile(Id),
     Image(bool),
     Attachment(Id),
     #[cfg(not(target_arch = "wasm32"))]
     ClientUrl,
-    #[cfg(any(
-        windows,
-        target_os = "linux",
-        all(target_os = "macos", feature = "portable")
-    ))]
+    #[cfg(not(target_arch = "wasm32"))]
     Address(Id),
 }
 #[derive(Clone, Debug)]
@@ -174,11 +167,7 @@ enum Action {
     DragTab(Id, Vec2, Option<Id>),
     QuickHeight,
     ToggleVim,
-    #[cfg(any(
-        windows,
-        target_os = "linux",
-        all(target_os = "macos", feature = "portable")
-    ))]
+    #[cfg(not(target_arch = "wasm32"))]
     Browse(Id, vim::Motion),
     NewAgent,
     #[cfg(not(target_arch = "wasm32"))]
@@ -328,6 +317,14 @@ impl View {
         if matches!(m, Overlay::MacPath(PathUse::ClientUrl)) {
             self.input = self.devices.client_url.clone();
         }
+        if let Overlay::MacPath(PathUse::BrowserProfile(id)) = m {
+            self.input = self
+                .state
+                .workspace
+                .pane(id)
+                .and_then(|p| p.browser_profile.clone())
+                .unwrap_or_default();
+        }
         if matches!(m, Overlay::RenameProject) {
             self.input = self.current().map_or_else(String::new, |p| p.name.clone())
         }
@@ -427,7 +424,13 @@ pub fn workspace_app(client: impl Client<Shell = NetworkShell>) -> App {
             .after(input::pointer)
             .before(draw::layout),),
     );
+    #[cfg(any(
+        target_arch = "wasm32",
+        all(target_os = "macos", not(feature = "portable"))
+    ))]
     app.add_plugins(browser::BrowserPlugin);
+    #[cfg(not(target_arch = "wasm32"))]
+    app.add_plugins(host_browser::BrowserPlugin);
     files::install(&mut app);
     app
 }

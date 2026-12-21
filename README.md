@@ -53,7 +53,7 @@ From the Cormac checkout, run `cargo run --locked -- /path/to/project` on Linux 
 
 Open **Menu** to see the rest of the bindings. **Remote Devices**, **Open Web Client**, **Copy Web Link** and **Stop Web Access** are available from the command palette. To serve the bundled web client, build it with the shell scripts below or copy the generated `Build/Web` directory to `Web` beside the executable. The static pairing site and the host assets use different packaging.
 
-Windows and Linux render PDFs with Hayro and preview PNG, JPEG, GIF, WebP, TIFF, BMP, ICO and SVG files. Browser cards use a compatible installed Chrome, Chromium or Edge browser via private pipes. Set `CORMAC_CHROMIUM` to an absolute executable path if discovery fails. Click the address bar or use Ctrl+L, then enter an HTTP(S) URL or a search. For local HTML, run a development server. The renderer uses a temporary profile and shares the four-session limit with remote Host panes. The page survives switching cards. Closing its card discards that session. Audio, file transfers and browser dialogs are unavailable in this mode.
+Windows and Linux render PDFs with Hayro and preview PNG, JPEG, GIF, WebP, TIFF, BMP, ICO and SVG files. Browser cards use a compatible installed Chrome, Chromium or Edge browser via private pipes. Set `CORMAC_CHROMIUM` to an absolute executable path if discovery fails. Click the address bar or use Ctrl+L, then enter an HTTP(S) URL or a search. For local HTML, run a development server. Browser panes share the [Host session](#host-sessions-and-profiles) with remote viewers. The default profile is temporary. Audio, file transfers and browser dialogs are unavailable in this mode.
 
 To exercise these renderers on a Mac, run `cargo run --locked --features portable`. This keeps the native macOS window and substitutes the cross-platform browser and preview backends. It does not exercise Windows pipe creation or Linux window management.
 
@@ -148,11 +148,25 @@ Choose **+ Card → Web browser**. Type an address, a search or a development UR
 | Mode | Where the page runs | When to use it |
 | --- | --- | --- |
 | **Embed** | A sandboxed iframe on the viewing device | Sites that permit embedding or a server running on the viewing device |
-| **Host** | A temporary Chromium process on the computer running Cormac | Development servers on that computer, searches and sites that block embedding |
+| **Host** | A shared Chromium page on the computer running Cormac | Development servers on that computer, searches and sites that block embedding |
 
 Loopback addresses and DuckDuckGo searches default to **Host**. Other addresses default to **Embed**. Selecting a mode overrides that choice for the pane until you reload Cormac’s web client. If a site refuses to load in an iframe, click **Try Host**. The external arrow always opens a new tab on the viewing device.
 
-**Host** requires Chrome, Chromium or Microsoft Edge installed on the host. Set `CORMAC_CHROMIUM` to an absolute executable path before launching Cormac to use another compatible installation. Each Host pane gets a fresh profile separate from native WebKit and your personal browser. Up to four Host sessions can run at once across clients. Opening the minimap or changing projects pauses frame delivery and retains the page. Switching to Embed, closing the pane, disconnecting or stopping web access ends that session and discards its temporary profile.
+**Host** requires Chrome, Chromium or Microsoft Edge installed on the host. Set `CORMAC_CHROMIUM` to an absolute executable path before launching Cormac to use another compatible installation.
+
+### Host sessions and profiles
+
+Each browser pane has at most one live Host session. All viewers of that session see and control the same page, including any signed-in accounts. The last viewer to resize sets the shared viewport. The host pauses streaming when no viewer is visible. The page keeps running across disconnects, project switches, switching to Embed and stopping web access. Rejoin it by choosing **Host** again. Close the pane, change its profile or quit Cormac to end the session. Up to four Host sessions can run at once, including sessions without viewers.
+
+Use **Card actions → Host browser profile** to choose how the pane runs.
+
+| Choice | Behavior |
+| --- | --- |
+| Auto | macOS uses WebKit. Windows, Linux and portable builds use temporary Host sessions. The web client offers Embed and Host. |
+| Temporary | Use one Host page on every client. Its site data is discarded at session end. |
+| A name such as `work` | Use one Host page on every client. Reuse its saved site data after quitting or reopening the pane. |
+
+Use 1–32 lowercase ASCII letters, numbers, underscores or dashes. A saved name can be assigned to one pane at a time. Changing the profile restarts the page without copying cookies. Saved profiles live under `browser-profiles/profile-NAME` in the Cormac profile directory, separate from WebKit and personal browsers. Keep this directory private. To erase one, quit Cormac first and remove that profile folder. After a restart Cormac reopens the saved URL. Site policies determine whether logins persist. Live form state and page history last only for the life of the renderer.
 
 The host streams JPEG frames and accepts pointer, scroll, keyboard and text paste events. Use **Shift+Escape** to move keyboard focus out of the stream. Audio, file transfers and browser dialogs are unsupported. Both modes accept HTTP and HTTPS. Serve local HTML from a development server to access it from the web client.
 
@@ -256,7 +270,7 @@ Double-click or press Return to open a picture or PDF beside Files. On macOS, th
 | Zoom around a point | Pinch or ⌘-scroll, + and − zoom from center |
 | Pan, cycle transparency backgrounds, reload | Drag, G, R |
 
-**Web browser** uses a native WebKit view in the Mac app. The web client provides [Embed and Host modes](#browser-panes-on-the-web). Press ⌘L to enter a web address, a local development address such as `localhost:3000`, or a DuckDuckGo search. Use ⌘← and ⌘→ to navigate, and ⌘R to reload or stop. The arrow button opens a web page in your default browser. A local HTML document has access to its own file. Use a local development server when it needs nearby stylesheets, scripts or images. Page history is kept while the card is open. The saved URL may contain query parameters, so treat the workspace file as private.
+**Web browser** uses a native WebKit view by default in the Mac app. Choose a [Host profile](#host-sessions-and-profiles) for a shared Chromium page with local automation. The web client provides [Embed and Host modes](#browser-panes-on-the-web). Press ⌘L to enter a web address, a local development address such as `localhost:3000`, or a DuckDuckGo search. Use ⌘← and ⌘→ to navigate, and ⌘R to reload or stop. The arrow button opens a web page in your default browser. A local HTML document has access to its own file. Use a local development server when it needs nearby stylesheets, scripts or images. Page history is kept while the card is open. The saved URL may contain query parameters, so treat the workspace file as private.
 
 ## ACP
 
@@ -294,7 +308,28 @@ cormac-rs settings_set --key terminal_font_size --value 16
 
 Each command returns JSON with `ok`, `result` and `error`. Use IDs from `state` with `--workspace`, `--card` or `--pane` to avoid depending on the remembered selection. For example, `"$CORMAC_CTL" terminal_read_scrollback --pane "$CORMAC_PANE_ID"` reads the current terminal. Close actions require an explicit target and `--yes`. Use `restart_agent` to reconnect or `restart_agent --fresh --yes` for a new conversation. Managed profile keys use `@registry/<id>`.
 
-Terminal input queues the supplied bytes and adds Return only with `--enter`. Browser inspection reports the URL and, when available, the desktop browser title, loading state and history controls. It does not inspect the DOM or simulate page interactions.
+Terminal input queues the supplied bytes and adds Return only with `--enter`. Use `browser state` for the URL, profile, Host session status and available desktop metadata.
+
+### Browser automation
+
+In a Cormac terminal or ACP agent environment, `cormac-browser` is shorthand for `cormac-rs browser`. Open a shared Host pane, then use the returned pane ID to target it. These examples assume a development server on port 3000 and pane 5.
+
+```sh
+cormac-browser open localhost:3000 --profile work
+cormac-browser list
+cormac-browser inspect --pane 5
+cormac-browser input 1 "test query" --pane 5
+cormac-browser click 2 --pane 5
+cormac-browser scroll down --pane 5
+cormac-browser find_text "Results" --pane 5
+cormac-browser evaluate "document.title" --pane 5
+cormac-browser screenshot ./preview.png --pane 5
+cormac-browser close --pane 5 --yes
+```
+
+Omit `--profile` on open for a temporary session. Use `profile NAME`, `profile temporary` or `profile auto` to change the selected pane. Opening a pane starts navigation asynchronously. Check `inspect` (alias `snapshot`) for page readiness, text and numbered controls in the top document. Inspect again when the DOM changes. Numbers start at 1. Actions use the current DOM and can trigger real form submissions. Screenshots capture the viewport and require a new file path. Closing the browser in a split preserves its other panes.
+
+These actions target Host pages. Embedded frames and native WebKit views remain outside the automation interface. Only the local control channel accepts scripts and screenshot requests. Any process with access to that channel can act on logged-in pages and read sensitive content. Give agents a dedicated profile and treat page content as untrusted input. Anyone with full workspace access can also run shell commands on the host.
 
 The running native app accepts commands through a private Unix socket on macOS and Linux, or an owner-only local named pipe on Windows. In PowerShell, use `& $env:CORMAC_CTL state` inside a Cormac terminal or `.\target\debug\Cormac.exe --ctl state` outside it. Quote Windows ACP program paths with single quotes to preserve backslashes. The CLI uses `CORMAC_SOCKET` when set, otherwise it reads the socket path from the active profile. Set `CORMAC_PROFILE` to target a separate profile. These commands can operate other panes in that profile. The socket is independent of the web and iroh listeners.
 
@@ -327,13 +362,13 @@ Set `CORMAC_PROFILE` to a separate directory for testing. Set `CORMAC_NO_INDEX=1
 - `cormac-link` implements the shared iroh stream framing, browser transport and QR decoder. The native host alone manages invitations, approval and revocation. A single authenticated connection carries the workspace and separate streams for Host browser panes.
 - `cormac-web` runs the same hyperUI workspace through WebGPU. Both Axum WebSockets and iroh carry versioned JSON state and replies alongside binary terminal frames.
 
-The workspace stream uses wire version 2. Rebuild and deploy both ends together. The saved workspace and command formats remain at version 1. Each connection begins with a full snapshot at sequence zero. The host then computes a delta from the last state sent to that client. A layout change sends the workspace tree. Changes to a running agent send the changed chat header, appended text or replacement rows, without repeating unrelated transcripts. A missing or out-of-order state update makes the client reconnect for a fresh baseline.
+The workspace stream uses wire version 3. Rebuild and deploy both ends together. Earlier web clients navigate on every Host connection, which can reset a shared page. The saved workspace and command formats remain at version 1. Each connection begins with a full snapshot at sequence zero. The host then computes a delta from the last state sent to that client. A layout change sends the workspace tree. Changes to a running agent send the changed chat header, appended text or replacement rows, without repeating unrelated transcripts. A missing or out-of-order state update makes the client reconnect for a fresh baseline.
 
 Each live terminal has a headless Rio parser on the host. Keep `rio-vt` in sync with hyperUI’s `librio` revision. Only the host answers terminal queries. The native and browser mirrors consume ordered output and actual resize events. A reconnect starts with a binary restore frame at the host grid size and output sequence. If a subscriber falls behind the host broadcast queue, the host sends fresh terminal checkpoints over the existing connection. Workspace updates and pending command replies remain on that connection.
 
 `Service::serve_web` starts the opt-in Axum listener. It serves only the bootstrap and build artifacts. The browser sends the random key from the link fragment as its first WebSocket message. The host checks it before sending workspace data. Dropping the server closes the listener and active connections. A separate `Service::router` adapter for trusted loopback integrations uses a bearer token, rejects browser origins and accepts an optional `X-Cormac-Client` for command deduplication. Both adapters share the session handler at `/v1/ws`.
 
-The authenticated `/v1/browser/{pane}` socket carries browser input and frames separately from workspace traffic. The host checks that the ID still belongs to a browser pane. [`crates/core/src/browser.rs`](crates/core/src/browser.rs) defines typed browser input and output. [`remote/chromium.rs`](crates/host/src/remote/chromium.rs) operates on asynchronous byte streams. The Unix and Windows launchers own process discovery, private pipes and cleanup. The Linux and Windows desktop plugin uses an in-process channel. No listener or web client is required for a native browser card.
+The authenticated `/v1/browser/{pane}` socket carries browser input and frames separately from workspace traffic. The host checks that the ID still belongs to a browser pane. [`crates/core/src/browser.rs`](crates/core/src/browser.rs) defines typed browser input and output. [`remote/chromium.rs`](crates/host/src/remote/chromium.rs) operates on asynchronous byte streams. The Unix and Windows launchers own process discovery, private pipes and cleanup. The host [renderer pool](crates/host/src/remote/pool.rs) owns browser lifetimes. The [viewer hub](crates/host/src/remote/hub.rs) keeps only the latest frame and page state for each viewer. The desktop Host plugin uses an in-process channel. No listener or web client is required for a native browser card.
 
 The `panes` example uses a temporary profile. Run `cargo run --example panes -- /absolute/path/to/output` for the Files and image panes, or `cargo run --features portable --example panes -- /absolute/path/to/output --browser` to capture a loopback sample page beside an SVG.
 

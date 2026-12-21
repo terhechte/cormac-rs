@@ -52,6 +52,10 @@ pub(super) fn bind() -> io::Result<(tempfile::TempDir, PathBuf, NamedPipeServer)
         directory.path().join("cormac-rs.cmd"),
         "@echo off\r\n\"%CORMAC_BIN%\" --ctl %*\r\n",
     )?;
+    fs::write(
+        directory.path().join("cormac-browser.cmd"),
+        "@echo off\r\n\"%CORMAC_BIN%\" --ctl browser %*\r\n",
+    )?;
     Ok((directory, path, listener))
 }
 pub(super) fn listen(

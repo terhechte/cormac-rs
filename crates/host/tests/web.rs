@@ -236,7 +236,7 @@ async fn exercise_host_browser() {
     // authentication or a renderer in the UI process.
     {
         use cormac_core::browser::{Action, Output};
-        let mut channel = local.desktop_browser().unwrap();
+        let mut channel = local.desktop_browser(pane).unwrap();
         channel.send(Action::Resize {
             width: 640,
             height: 480,
@@ -256,12 +256,10 @@ async fn exercise_host_browser() {
         }
     }
     eprintln!("Desktop Chromium returned a frame and navigation state");
-    let mut ws = connect_async(req).await.unwrap().0;
+    let mut ws = connect_async(req.clone()).await.unwrap().0;
     ws.send(Message::Text(key.into())).await.unwrap();
-    for action in [
-        json!({"type":"resize","width":640,"height":480}),
-        json!({"type":"navigate","url":url}),
-    ] {
+    {
+        let action = json!({"type":"resize","width":640,"height":480});
         ws.send(Message::Text(action.to_string().into()))
             .await
             .unwrap();
@@ -282,6 +280,13 @@ async fn exercise_host_browser() {
         }
     }
     eprintln!("WebSocket Chromium returned a frame and navigation state");
+    let mut observer = local.desktop_browser(pane).unwrap();
+    observer.send(browser::Action::Resize {
+        width: 1280,
+        height: 960,
+        scale: 1,
+    });
+    observer.send(browser::Action::Visible { visible: false });
     for event in ["down", "up"] {
         let action = json!({
             "type":"pointer", "event":event, "x":55, "y":32, "button":"left",
@@ -305,12 +310,86 @@ async fn exercise_host_browser() {
             }
         }
     }
+    loop {
+        if let Some(browser::Output::Page { url: current, .. }) = observer.poll()
+            && current == format!("{url}#a")
+        {
+            break;
+        }
+        sleep(Duration::from_millis(10)).await;
+    }
+    drop(observer);
     eprintln!("Chromium accepted pointer and keyboard input");
+    drop(ws);
+    let mut ws = connect_async(req).await.unwrap().0;
+    ws.send(Message::Text(key.into())).await.unwrap();
+    loop {
+        if let Message::Text(s) = ws.next().await.unwrap().unwrap() {
+            let page: serde_json::Value = serde_json::from_str(&s).unwrap();
+            assert_eq!(page["url"], format!("{url}#a"));
+            break;
+        }
+    }
+    let ctl = async |args: &[&str]| {
+        let dir = dir.to_owned();
+        let words = std::iter::once("browser")
+            .chain(args.iter().copied())
+            .map(str::to_string)
+            .collect();
+        let answer = tokio::task::spawn_blocking(move || cormac_host::invoke(&dir, words))
+            .await
+            .unwrap();
+        assert_eq!(answer["ok"], true, "{answer}");
+        answer["result"].clone()
+    };
+    assert_eq!(ctl(&["inspect"]).await["elements"][0]["index"], 1);
+    assert_eq!(
+        ctl(&["evaluate", "document.querySelector('input').value"]).await,
+        "a"
+    );
+    ctl(&["click", "1"]).await;
+    ctl(&["input", "1", "hello 'quoted'"]).await;
+    assert_eq!(
+        ctl(&["evaluate", "document.querySelector('input').value"]).await,
+        "hello 'quoted'"
+    );
+    let path = dir.join("capture.png");
+    ctl(&["screenshot", path.to_str().unwrap()]).await;
+    assert!(std::fs::read(path).unwrap().starts_with(b"\x89PNG"));
     local.stop();
     while let Some(Ok(msg)) = ws.next().await {
         if msg.is_close() {
             break;
         }
+    }
+    assert_eq!(ctl(&["evaluate", "document.title"]).await, "Host");
+    ctl(&["close", "--pane", "5", "--yes"]).await;
+    for (i, name) in ["work", "other", "work"].into_iter().enumerate() {
+        let info = ctl(&["open", &url, "--profile", name]).await;
+        let id = info["pane"].to_string();
+        loop {
+            let current = ctl(&["evaluate", "document.title"]).await;
+            if current == "Host" {
+                break;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+        let stored = ctl(&["evaluate", "localStorage.getItem('test')"]).await;
+        let cookie = ctl(&["evaluate", "document.cookie"]).await;
+        if i == 0 {
+            ctl(&["evaluate", "localStorage.setItem('test','persisted'); document.cookie='fixture=verified; Max-Age=1200; SameSite=Lax'"]).await;
+            assert_eq!(
+                ctl(&["evaluate", "document.cookie"]).await,
+                "fixture=verified"
+            );
+        } else if name == "work" {
+            assert_eq!(stored, "persisted");
+            assert_eq!(cookie, "fixture=verified");
+        } else {
+            assert!(stored.is_null());
+            assert_eq!(cookie, "");
+        }
+        ctl(&["close", "--pane", &id, "--yes"]).await;
     }
     server.abort();
 }

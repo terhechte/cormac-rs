@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
-portable = ["dep:image"]
+portable = []
 
 [dependencies]
 cormac-core.workspace = true
@@ -30,7 +30,7 @@ wasm-bindgen = "0.2"
 serde.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
-image = { optional = true, version = "0.25", default-features = false, features = ["jpeg"] }
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSWindow", "NSMenu", "NSMenuItem"] }
 objc2-foundation = "0.3"

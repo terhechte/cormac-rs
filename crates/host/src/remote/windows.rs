@@ -12,7 +12,7 @@ use std::{
 };
 use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
 
-fn executable() -> Result<PathBuf> {
+pub(super) fn executable() -> Result<PathBuf> {
     if let Some(value) = std::env::var_os("CORMAC_CHROMIUM") {
         let path = PathBuf::from(value);
         return (path.is_absolute() && path.is_file())
@@ -40,8 +40,8 @@ fn executable() -> Result<PathBuf> {
 }
 
 pub(super) struct Process {
-    child: Child,
-    _profile: tempfile::TempDir,
+    pub(super) child: Child,
+    _profile: super::Profile,
 }
 impl Drop for Process {
     fn drop(&mut self) {
@@ -50,11 +50,10 @@ impl Drop for Process {
     }
 }
 
-pub(super) fn spawn() -> Result<(Process, tokio::fs::File, tokio::fs::File)> {
+pub(super) fn spawn(
+    profile: super::Profile,
+) -> Result<(Process, tokio::fs::File, tokio::fs::File)> {
     let program = executable()?;
-    let profile = tempfile::Builder::new()
-        .prefix("cormac-browser-")
-        .tempdir()?;
     let (read, input) = std::io::pipe()?;
     let (output, write) = std::io::pipe()?;
     let mut command = Command::new(program);

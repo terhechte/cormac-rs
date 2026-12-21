@@ -289,13 +289,7 @@ fn authenticated(
                 return;
             }
             if let Some(pane) = pane {
-                remote::serve(
-                    socket.into(),
-                    state.service.states,
-                    pane,
-                    state.service.slots,
-                )
-                .await;
+                remote::serve(socket.into(), state.service, pane).await;
                 return;
             }
             static NEXT_CONNECTION: std::sync::atomic::AtomicU64 =
