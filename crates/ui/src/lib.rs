@@ -391,6 +391,7 @@ pub fn workspace_app(client: impl Client<Shell = NetworkShell>) -> App {
             ConversationPlugin,
         ))
         .insert_resource(Theme { dark: true })
+        .insert_resource(hyperui::toolbar::ToolbarStyle { grayscale: true })
         .add_systems(Startup, |mut commands: Commands| {
             commands.spawn((Camera2d, IsDefaultUiCamera));
         })

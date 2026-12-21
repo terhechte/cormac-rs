@@ -1,30 +1,26 @@
 #workspace { position:relative }
 #cover { z-index:2 }
 .browser {
-    --bar:#222227; --bg:#18181c; --fg:#ebebef; --muted:#a3a4b0; --line:#ffffff16;
-    --accent:#7cb2ff; --selected:#274878;
     position:absolute; display:flex; flex-direction:column; overflow:hidden;
     background:var(--bg); color:var(--fg); border-radius:5px; font-size:13px;
     container-type:inline-size;
 }
-.browser.light {
-    color-scheme:light; --bar:#f2f3f6; --bg:#fff; --fg:#25262b; --muted:#666975;
-    --line:#12132020; --accent:#2361bc; --selected:#d4e5ff;
-}
+.browser.light { color-scheme:light }
 .browser nav, .browser footer, .browser .modes { display:flex; align-items:center }
 .browser nav { padding:7px; background:var(--bar); gap:2px; border-bottom:1px solid var(--line) }
 .browser button {
     display:grid; place-items:center; min-width:27px; height:27px; padding:0 6px;
     color:var(--fg); border-radius:6px; background:transparent;
 }
-.browser button:hover:enabled { background:var(--line) }
+.browser button:hover:enabled { background:var(--hover) }
+.browser button:active:enabled { background:var(--pressed) }
 .browser button:disabled { opacity:.32; cursor:default }
 .browser nav input {
-    color:inherit; background:var(--bg); padding:0 10px; height:29px; margin:0 4px;
+    color:inherit; background:var(--field); padding:0 10px; height:29px; margin:0 4px;
     border:1px solid var(--line); font-size:13px;
 }
 .browser nav input:focus { outline:2px solid var(--accent); outline-offset:-1px }
-.browser .modes { background:var(--bg); padding:2px; border-radius:7px }
+.browser .modes { background:var(--field); padding:2px; border-radius:7px }
 .browser .modes button { height:25px; padding:0 9px; font-size:12px; color:var(--muted) }
 .browser .modes button[aria-pressed=true] { background:var(--selected); color:var(--fg) }
 .browser .stage { position:relative; flex:1; min-height:0 }
@@ -45,7 +41,7 @@
     font-size:11px; color:var(--muted); white-space:nowrap; gap:7px;
 }
 .browser footer::before { content:""; width:6px; height:6px; background:var(--accent); border-radius:50% }
-.browser footer.live::before { background:#35bb8d }
+.browser footer.live::before { background:var(--success) }
 .browser footer span { overflow:hidden; text-overflow:ellipsis; flex:1 }
 .browser footer button { height:21px; font-size:11px; color:var(--accent) }
 @container (width < 460px) {

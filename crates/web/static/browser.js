@@ -30,6 +30,11 @@ export function browsers(workspace, openBrowser) {
     return {
         api: {
             browserLayout: layout,
+            browserTheme(data) {
+                for (const [name, color] of JSON.parse(data)) {
+                    workspace.style.setProperty("--" + name, color);
+                }
+            },
             browserMotion(id, action) {
                 const page = pages.get(id);
                 if (!page) return;

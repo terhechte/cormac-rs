@@ -406,7 +406,7 @@ pub struct Settings {
     pub font: u16,
     pub light: bool,
 }
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum Cursor {
     #[default]
     Block,

@@ -190,6 +190,40 @@ impl Paint<'_, '_, '_> {
         }
         self.hits.push((area, target));
     }
+    fn button(
+        &mut self,
+        area: Rect,
+        (icon, label): (Option<Icon>, &str),
+        action: Target,
+        hint: &str,
+        enabled: bool,
+        selected: bool,
+    ) {
+        let kind = if label.is_empty() {
+            design::ButtonKind::Icon(area.height())
+        } else if matches!(action, Target::Open) {
+            design::ButtonKind::Primary
+        } else {
+            design::ButtonKind::Secondary
+        };
+        self.commands.entity(self.parent).with_children(|c| {
+            let id =
+                design::spawn_button_in(c, super::super::draw::bounds(area), icon, label, kind);
+            let mut commands = c.commands();
+            let mut button = commands.entity(id);
+            button.insert((
+                design::Disabled(!enabled),
+                design::Selected(selected),
+                Tooltip::parse(hint),
+            ));
+            if enabled {
+                button.insert(HoverCursor(SystemCursorIcon::Pointer));
+            }
+        });
+        if enabled {
+            self.hits.push((area, action));
+        }
+    }
     fn tool(
         &mut self,
         x: f32,
@@ -199,39 +233,14 @@ impl Paint<'_, '_, '_> {
         enabled: bool,
         selected: bool,
     ) {
-        let area = rect(x, 7., 26., 26.);
-        let button = self.layer(
-            area,
-            if selected {
-                Tok::AccentSoft
-            } else {
-                Tok::Transparent
-            },
-            6.,
+        self.button(
+            rect(x, 7., 26., 26.),
+            (Some(icon), ""),
+            action,
+            hint,
+            enabled,
+            selected,
         );
-        if enabled {
-            self.hot(
-                button,
-                area,
-                action,
-                hint,
-                if selected {
-                    Tok::AccentSoftHover
-                } else {
-                    Tok::FieldHover
-                },
-            );
-        }
-        let color = if !enabled {
-            Tok::TextDisabled
-        } else if selected {
-            Tok::AccentFg
-        } else {
-            Tok::Text2
-        };
-        self.commands.entity(button).with_children(|c| {
-            spawn_icon(c, icon, 14., color);
-        });
     }
     fn toolbar(&mut self, b: &Browser) {
         let w = self.width;
@@ -275,28 +284,19 @@ impl Paint<'_, '_, '_> {
         x += 61.;
         let mut end = w - 8.;
         if w >= 415. {
-            let area = rect(end - 99., 7., 99., 26.);
-            let button = self.layer(area, Tok::Field, 6.);
-            self.hot(
-                button,
-                area,
+            self.button(
+                rect(end - 115., 8., 115., 24.),
+                (Some(Icon::Terminal), "Terminal here"),
                 Target::Terminal,
                 "New terminal in this folder",
-                Tok::FieldHover,
+                true,
+                false,
             );
-            self.commands.entity(button).with_children(|c| {
-                spawn_icon(c, Icon::Code, 14., Tok::AccentFg);
-                c.spawn(design::text(
-                    "  Terminal here",
-                    design::font_bold(11.),
-                    Tok::Text2,
-                ));
-            });
-            end -= 105.;
+            end -= 121.;
         } else if w >= 260. {
             self.tool(
                 end - 26.,
-                Icon::Code,
+                Icon::Terminal,
                 Target::Terminal,
                 "New terminal in this folder",
                 true,
@@ -319,15 +319,13 @@ impl Paint<'_, '_, '_> {
         end -= 32.;
         let field = rect(x, 7., end - x, 26.);
         if field.width() > 41. {
-            let bg = self.layer(
-                field,
-                if b.editing {
-                    Tok::AccentSoft
-                } else {
-                    Tok::Field
-                },
-                7.,
-            );
+            let bg = self
+                .commands
+                .spawn((
+                    ChildOf(self.parent),
+                    design::field_surface(super::super::draw::bounds(field), b.editing),
+                ))
+                .id();
             self.hot(
                 bg,
                 field,
@@ -366,7 +364,7 @@ impl Paint<'_, '_, '_> {
                     26.,
                 ),
                 value,
-                design::font(12.),
+                design::ty::body(),
                 if filled || b.editing {
                     Tok::Text
                 } else {
@@ -426,9 +424,9 @@ impl Paint<'_, '_, '_> {
                 rect(x + 5., y, *width - 8., BREADCRUMBS),
                 trimmed(name, ((*width - 8.) / 7.) as usize),
                 if i == 0 {
-                    design::font_bold(12.)
+                    design::ty::strong()
                 } else {
-                    design::font(12.)
+                    design::ty::body()
                 },
                 if i == 0 { Tok::Text } else { Tok::Text2 },
                 false,
@@ -462,7 +460,7 @@ impl Paint<'_, '_, '_> {
             self.text(
                 rect(area.min.x, y, area.width(), HEADER),
                 label,
-                design::font_bold(11.),
+                design::ty::micro(),
                 if active { Tok::Text } else { Tok::Text2 },
                 right,
             );
@@ -494,53 +492,48 @@ impl Paint<'_, '_, '_> {
         if let Some(entry) = b.selected_entry() {
             let title = if entry.is_image { "Preview" } else { "Open" };
             let area = rect(end - 62., y + 4., 62., 22.);
-            let button = self.layer(area, Tok::AccentSoft, 5.);
-            self.hot(
-                button,
+            self.button(
                 area,
+                (None, title),
                 Target::Open,
                 "Open selection|Return",
-                Tok::AccentSoftHover,
+                true,
+                false,
             );
-            self.commands.entity(button).with_child(design::text(
-                title,
-                design::font_bold(11.),
-                Tok::AccentFg,
-            ));
             end -= 68.;
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
             let area = rect(end - 23., y + 4., 23., 22.);
-            let button = self.layer(area, Tok::Transparent, 4.);
-            self.hot(
-                button,
+            self.button(
                 area,
+                (Some(Icon::Folder), ""),
                 Target::Reveal,
                 if cfg!(target_os = "macos") {
                     "Reveal in Finder|⇧⌘R"
                 } else {
                     "Open folder in file manager|Ctrl+Shift+R"
                 },
-                Tok::FieldHover,
+                true,
+                false,
             );
-            self.commands.entity(button).with_children(|c| {
-                spawn_icon(c, Icon::Folder, 13., Tok::Text2);
-            });
             end -= 27.;
         }
         {
             let area = rect(end - 23., y + 4., 23., 22.);
-            let button = self.layer(area, Tok::Transparent, 4.);
             let hint = if b.selected.is_empty() {
                 "Copy folder path|⌘C"
             } else {
                 "Copy selected paths|⌘C"
             };
-            self.hot(button, area, Target::Copy, hint, Tok::FieldHover);
-            self.commands.entity(button).with_children(|c| {
-                spawn_icon(c, Icon::Copy, 13., Tok::Text2);
-            });
+            self.button(
+                area,
+                (Some(Icon::Copy), ""),
+                Target::Copy,
+                hint,
+                true,
+                false,
+            );
             end -= 30.;
         }
         let count = b.visible.len();
@@ -574,7 +567,7 @@ impl Paint<'_, '_, '_> {
         self.text(
             rect(13., y, end - 16., FOOTER),
             caption,
-            design::font(11.),
+            design::ty::small(),
             if b.error.is_some() {
                 Tok::Danger
             } else {
@@ -604,7 +597,7 @@ impl Paint<'_, '_, '_> {
             let label = self.layer(rect(0., y + 30., w, 24.), Tok::Transparent, 0.);
             self.commands.entity(label).with_child(design::text(
                 text,
-                design::font(13.),
+                design::ty::body(),
                 Tok::Text2,
             ));
         }
@@ -615,12 +608,14 @@ impl Paint<'_, '_, '_> {
             let Some(file) = b.entry(index) else { continue };
             let y = row as f32 * ROW - b.scroll;
             let selected = b.selected.contains(&index);
-            let bg = if selected {
-                Tok::AccentSoft
-            } else {
-                Tok::Transparent
-            };
-            let e = self.layer(rect(5., y + 1., w - 10., ROW - 2.), bg, 5.);
+            let area = rect(5., y + 1., w - 10., ROW - 2.);
+            let e = self
+                .commands
+                .spawn((
+                    ChildOf(self.parent),
+                    design::popup_row(super::super::draw::bounds(area), selected),
+                ))
+                .id();
             let area = Rect::new(5., TOP + y.max(0.), w - 5., TOP + (y + ROW).min(h));
             let mut end = columns.name_end;
             if file.is_dir {
@@ -648,7 +643,7 @@ impl Paint<'_, '_, '_> {
             self.text(
                 rect(38., y, end - 40., ROW),
                 label,
-                design::font(13.),
+                design::ty::body(),
                 Tok::Text,
                 false,
             );
@@ -777,7 +772,7 @@ impl Browser {
             let e = p.layer(rect(0., 0., area.width(), area.height()), Tok::Panel, 0.);
             p.commands.entity(e).with_child(design::text(
                 "Expand to browse",
-                design::font(11.),
+                design::ty::small(),
                 Tok::Text2,
             ));
         } else {

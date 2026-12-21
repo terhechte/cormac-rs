@@ -15,6 +15,8 @@ impl Plugin for BrowserPlugin {
 extern "C" {
     #[wasm_bindgen(js_namespace = Cormac, js_name = browserLayout)]
     fn place(layout: &str);
+    #[wasm_bindgen(js_namespace = Cormac, js_name = browserTheme)]
+    fn apply_theme(colors: &str);
     #[wasm_bindgen(js_namespace = Cormac, js_name = browserEvent)]
     fn next() -> Option<String>;
     #[wasm_bindgen(js_namespace = Cormac, js_name = browserMotion)]
@@ -113,7 +115,31 @@ pub(super) fn navigate(id: Id, command: vim::Motion, _count: usize) {
     };
     motion(&id.to_string(), action);
 }
-fn layout(v: Res<View>, mut previous: Local<String>) {
+fn layout(
+    v: Res<View>,
+    theme: Res<Theme>,
+    palette: Res<design::ThemeOverrides>,
+    mut previous: Local<String>,
+) {
+    // DOM controls sit above the canvas. Resolve their CSS colors from the
+    // same resources as Bevy nodes, including imported Cormac themes.
+    if theme.is_changed() || palette.is_changed() {
+        let colors = [
+            ("bar", Tok::Panel),
+            ("bg", Tok::Editor),
+            ("fg", Tok::Text),
+            ("muted", Tok::Text2),
+            ("line", Tok::Hairline),
+            ("accent", Tok::AccentFg),
+            ("selected", Tok::SegmentOn),
+            ("success", Tok::Success),
+            ("field", Tok::Field),
+            ("hover", Tok::FieldHover),
+            ("pressed", Tok::FieldPressed),
+        ]
+        .map(|(key, token)| (key, palette.resolve(&theme, token).to_srgba().to_hex()));
+        apply_theme(&serde_json::to_string(&colors).unwrap());
+    }
     if !v.is_changed() {
         return;
     }

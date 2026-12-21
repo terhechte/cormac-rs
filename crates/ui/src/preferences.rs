@@ -54,6 +54,7 @@ pub enum Control {
     Height(i16),
     Font(i16),
     CursorShape,
+    SetCursor(Cursor),
     Blink,
     Preset(usize),
     EditColor(usize),
@@ -338,6 +339,7 @@ pub fn activate(v: &mut View, port: &mut Port, control: Control) {
         Vim => p.vim = !p.vim,
         Confirm => p.skip_confirm = !p.skip_confirm,
         Blink => p.blink = !p.blink,
+        SetCursor(cursor) => p.cursor = cursor,
         CursorShape => {
             p.cursor = match p.cursor {
                 Cursor::Block => Cursor::Bar,

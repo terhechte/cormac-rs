@@ -26,7 +26,12 @@ pub(super) fn draw(c: &mut Canvas, v: &mut View) {
         Show(Center),
         attention > 0,
     );
-    c.button(rect(w - 126., 5., 56., 40.), "Menu", Show(Palette), false);
+    c.icon_button(
+        rect(w - 126., 5., 56., 40.),
+        Icon::Menu,
+        "Commands",
+        Show(Palette),
+    );
     c.button(
         rect(w - 64., 5., 58., 40.),
         "+ Card",
@@ -36,21 +41,32 @@ pub(super) fn draw(c: &mut Canvas, v: &mut View) {
     let bottom = if tight { h - 4. } else { h - 54. };
     if !tight {
         let span = (w - 12.) / 5.;
-        for (i, (s, a, active)) in [
-            ("Map", Show(Map(MapScope::All(None), None)), false),
-            ("Find", Show(Search), false),
-            ("Quick", Quick, v.quick),
-            ("Settings", Show(Settings), false),
-            ("Project", Show(Overlay::Project), false),
+        for (i, (icon, name, action, selected)) in [
+            (
+                Icon::Grid,
+                "Map",
+                Show(Map(MapScope::All(None), None)),
+                false,
+            ),
+            (Icon::Search, "Find", Show(Search), false),
+            (Icon::Terminal, "Quick", Quick, v.quick),
+            (Icon::Settings, "Settings", Show(Settings), false),
+            (Icon::Folder, "Project", Show(Overlay::Project), false),
         ]
         .into_iter()
         .enumerate()
         {
-            c.button(
+            c.tool(
                 rect(8. + i as f32 * span, h - 48., span - 4., 42.),
-                s,
-                a,
-                active,
+                Some(icon),
+                name,
+                action,
+                if span >= 104. {
+                    ButtonKind::Ghost
+                } else {
+                    ButtonKind::Icon(40.)
+                },
+                selected,
             );
         }
     }
@@ -62,8 +78,7 @@ pub(super) fn draw(c: &mut Canvas, v: &mut View) {
             rect(14., 52., w - 160., 42.),
             "Quick Terminal",
             Tok::AccentFg,
-            14.,
-            true,
+            ty::strong(),
         );
         c.button(
             rect(w - 138., 53., 58., 40.),
@@ -91,13 +106,17 @@ pub(super) fn draw(c: &mut Canvas, v: &mut View) {
     let title = v.page_titles.get(&id).unwrap_or(&card.title);
     let multiple = leaves.len() > 1;
     let end = if multiple { w - 148. } else { w - 97. };
-    c.button(rect(6., 53., 42., 40.), "‹", Step(-1), false);
+    c.icon_button(
+        rect(6., 53., 42., 40.),
+        Icon::ChevronLeft,
+        "Previous card",
+        Step(-1),
+    );
     c.label(
         rect(56., 52., end - 60., 42.),
         format!("{}/{}  {}", i + 1, p.cards.len(), title),
         Tok::Text,
-        13.,
-        true,
+        ty::strong(),
     );
     c.hits.push((
         rect(50., 52., end - 52., 42.),
@@ -111,18 +130,21 @@ pub(super) fn draw(c: &mut Canvas, v: &mut View) {
             true,
         );
     }
-    c.button(
+    c.icon_button(
         rect(w - 97., 53., 44., 40.),
-        "•••",
+        Icon::More,
+        "Card actions",
         Show(Overlay::Card(id)),
-        false,
     );
-    c.button(rect(w - 48., 53., 42., 40.), "›", Step(1), false);
+    c.icon_button(
+        rect(w - 48., 53., 42., 40.),
+        Icon::ChevronRight,
+        "Next card",
+        Step(1),
+    );
     let r = rect(5., 97., w - 10., bottom - 97.);
-    c.z = -2;
-    c.surface(r, Tok::BorderStrong, 9.);
     c.z = -1;
-    c.surface(inset(r, 1.5), Tok::Panel, 8.);
+    c.panel(r, radius::LG, false);
     if v.single_pane() {
         pane(c, v, &Tree::Leaf(leaf.clone()), inset(r, 2.), &mut vec![]);
     } else {

@@ -205,6 +205,8 @@ struct Page {
     progress: Retained<NSBox>,
     delegate: Retained<BrowserDelegate>,
     light: Option<bool>,
+    text: Retained<NSColor>,
+    danger: Retained<NSColor>,
     loading: bool,
     model: String,
     observed: String,
@@ -262,7 +264,9 @@ impl Page {
         address.setBezeled(true);
         address.setEditable(true);
         address.setSelectable(true);
-        address.setFont(Some(&NSFont::systemFontOfSize(13.)));
+        address.setFont(Some(&NSFont::systemFontOfSize(
+            design::ty::BODY_SIZE.into(),
+        )));
         address.setPlaceholderString(Some(&NSString::from_str("Search or enter an address")));
         address.setToolTip(Some(&NSString::from_str("Address and search  ⌘L")));
         wire(&address, &delegate, ENTER);
@@ -286,6 +290,8 @@ impl Page {
             progress,
             delegate,
             light: None,
+            text: NSColor::labelColor(),
+            danger: NSColor::systemRedColor(),
             loading: false,
             model: model.into(),
             observed: String::new(),
@@ -312,7 +318,7 @@ impl Page {
 
     fn load(&mut self, text: &str) {
         self.failure = None;
-        self.address.setTextColor(None);
+        self.address.setTextColor(Some(&self.text));
         self.address
             .setToolTip(Some(&NSString::from_str("Address and search  ⌘L")));
         if text.is_empty() {
@@ -363,7 +369,7 @@ impl Page {
 
     fn error(&mut self, msg: &str) {
         self.failure = Some(self.address.stringValue().to_string());
-        self.address.setTextColor(Some(&NSColor::systemRedColor()));
+        self.address.setTextColor(Some(&self.danger));
         self.address.setToolTip(Some(&NSString::from_str(msg)));
     }
 
@@ -405,7 +411,7 @@ impl Page {
                 }
                 REVERT_ADDRESS => {
                     self.failure = None;
-                    self.address.setTextColor(None);
+                    self.address.setTextColor(Some(&self.text));
                     self.address
                         .setToolTip(Some(&NSString::from_str("Address and search  ⌘L")));
                     self.address
@@ -425,6 +431,31 @@ impl Page {
                 }
                 _ => {}
             }
+        }
+    }
+
+    fn apply_theme(&mut self, theme: &Theme, palette: &design::ThemeOverrides) {
+        let color = |token| {
+            let rgba = palette.resolve(theme, token).to_srgba();
+            NSColor::colorWithSRGBRed_green_blue_alpha(
+                rgba.red.into(),
+                rgba.green.into(),
+                rgba.blue.into(),
+                rgba.alpha.into(),
+            )
+        };
+        self.text = color(Tok::Text);
+        self.danger = color(Tok::Danger);
+        self.address.setTextColor(Some(if self.failure.is_some() {
+            &self.danger
+        } else {
+            &self.text
+        }));
+        self.address.setBackgroundColor(Some(&color(Tok::Field)));
+        self.address.setDrawsBackground(true);
+        self.progress.setFillColor(&color(Tok::Accent));
+        for button in [&self.back, &self.forward, &self.reload, &self.external] {
+            button.setContentTintColor(Some(&color(Tok::Text2)));
         }
     }
 
@@ -521,7 +552,7 @@ impl Page {
                 .setEnabled(url.starts_with("https://") || url.starts_with("http://"));
             self.address
                 .setToolTip(Some(&NSString::from_str("Address and search  ⌘L")));
-            self.address.setTextColor(None);
+            self.address.setTextColor(Some(&self.text));
         }
         if self.loading || self.failure.is_some() {
             return None;
@@ -782,6 +813,8 @@ fn events(
 fn layout(
     mut browsers: NonSendMut<Browsers>,
     host_pages: Res<host_browser::Pages>,
+    theme: Res<Theme>,
+    palette: Res<design::ThemeOverrides>,
     mut v: ResMut<View>,
     mut port: ResMut<Port>,
     window: Single<(&Window, &RawHandleWrapper), With<PrimaryWindow>>,
@@ -854,6 +887,9 @@ fn layout(
             .pages
             .entry(p.id)
             .or_insert_with(|| Page::new(marker, parent, p.id, model));
+        if page.light.is_none() || theme.is_changed() || palette.is_changed() {
+            page.apply_theme(&theme, &palette);
+        }
         if let Some(r) = shown {
             let y = if parent.isFlipped() {
                 r.min.y as f64

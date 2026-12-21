@@ -1,4 +1,4 @@
-//! Render both minimaps through the shared UI using sample projects.
+//! Render the workspace, minimaps, command palette and settings with sample projects.
 //! Run with an output directory argument. No host, provider, or shell is started.
 use bevy::{
     input::{
@@ -43,6 +43,7 @@ impl Client for Fixture {
 fn fixture() -> Fixture {
     let mut snapshot = Snapshot::default();
     let w = &mut snapshot.workspace;
+    w.settings.light = std::env::args().any(|a| a == "--light");
     let mut titles = HashMap::new();
     for (root, command, agent, review) in [
         ("~/Developer/Rust/Cormac", "cargo run", "Codex", false),
@@ -198,19 +199,32 @@ fn main() {
                 }
                 35 => key(KeyCode::Digit1, Key::Character("1".into()), Pressed, "1"),
                 74 => key(KeyCode::KeyA, Key::Character("a".into()), Pressed, "a"),
-                103 => key(KeyCode::Escape, Key::Escape, Pressed, ""),
-                18 | 63 | 95 | 142 => {
+                103 | 151 | 217 => key(KeyCode::Escape, Key::Escape, Pressed, ""),
+                158 | 224 => {
+                    key(KeyCode::SuperLeft, Key::Super, Pressed, "");
+                    if *frame == 158 {
+                        key(KeyCode::Comma, Key::Character(",".into()), Pressed, ",");
+                    } else {
+                        key(KeyCode::KeyK, Key::Character("k".into()), Pressed, "k");
+                    }
+                    key(KeyCode::SuperLeft, Key::Super, Released, "");
+                }
+                188 | 191 => key(KeyCode::ArrowRight, Key::ArrowRight, Pressed, ""),
+                18 | 63 | 95 | 142 | 182 | 210 | 245 => {
                     let name = match *frame {
                         18 => "workspace",
                         63 => "all",
                         95 => "pending",
-                        _ => "current",
+                        142 => "current",
+                        182 => "settings",
+                        210 => "terminal-settings",
+                        _ => "commands",
                     };
                     commands
                         .spawn(Screenshot::image(capture.clone()))
                         .observe(save_to_disk(out.join(format!("{name}.png"))));
                 }
-                165 => {
+                266 => {
                     exit.write(AppExit::Success);
                 }
                 _ => {}

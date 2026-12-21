@@ -71,50 +71,29 @@ impl Canvas<'_, '_, '_> {
             Control::Prev => (Some(Icon::ChevronLeft), "", "Previous image or page|←"),
             Control::Next => (Some(Icon::ChevronRight), "", "Next image or page|→"),
         };
-        let fg = if !enabled {
-            Tok::TextDisabled
-        } else if selected {
-            Tok::AccentFg
+        let kind = if label.is_empty() || (icon.is_some() && r.width() < 55.) {
+            design::ButtonKind::Icon(r.height())
+        } else if icon.is_some() {
+            design::ButtonKind::Secondary
         } else {
-            Tok::Text
+            design::ButtonKind::Ghost
         };
-        let mut node = center(r);
-        node.border_radius = BorderRadius::all(px(6));
-        node.column_gap = px(5);
-        let mut entity = self.commands.spawn((
-            ChildOf(self.root),
-            node,
-            Bg(if selected {
-                Tok::AccentSoft
-            } else {
-                Tok::Field
-            }),
-        ));
-        if enabled {
-            self.buttons.push((r, control));
-            entity.insert((
-                HoverBg(if selected {
-                    Tok::AccentSoftHover
-                } else {
-                    Tok::FieldHover
-                }),
+        self.commands.entity(self.root).with_children(|p| {
+            let id = design::spawn_button_in(p, draw::bounds(r), icon, label, kind);
+            let mut commands = p.commands();
+            let mut button = commands.entity(id);
+            button.insert((
+                design::Disabled(!enabled),
+                design::Selected(selected),
                 Tooltip::parse(help),
-                HoverCursor(SystemCursorIcon::Pointer),
             ));
-        } else {
-            entity.insert(Pickable::IGNORE);
-        }
-        entity.with_children(|p| {
-            if let Some(icon) = icon {
-                design::spawn_icon(p, icon, 14., fg);
-            }
-            if !label.is_empty() && (icon.is_none() || r.width() >= 55.) {
-                p.spawn((
-                    design::text(label, design::font_bold(12.), fg),
-                    TextLayout::no_wrap(),
-                ));
+            if enabled {
+                button.insert(HoverCursor(SystemCursorIcon::Pointer));
             }
         });
+        if enabled {
+            self.buttons.push((r, control));
+        }
     }
 
     fn chrome(
@@ -214,7 +193,7 @@ impl Canvas<'_, '_, '_> {
             let title = self.label(
                 rect(left, 6., x - left - 8., 27.),
                 compact(name, x - left - 8.),
-                design::font_bold(12.),
+                design::ty::strong(),
                 Tok::Text,
                 false,
             );
@@ -414,7 +393,7 @@ impl PreviewPane {
             c.label(
                 rect(8., y - 26., width - 16., 20.),
                 message,
-                design::font_bold(15.),
+                design::ty::title(),
                 Tok::Text,
                 true,
             );
@@ -422,7 +401,7 @@ impl PreviewPane {
                 c.label(
                     rect(12., y - 3., width - 24., 18.),
                     compact(detail, width - 24.),
-                    design::font(12.),
+                    design::ty::body(),
                     Tok::Text2,
                     true,
                 );

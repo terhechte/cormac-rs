@@ -72,17 +72,20 @@ pub(super) fn draw(c: &mut Canvas, v: &mut View) {
     let right = x + w - 24.;
     let bottom = y + h - 22.;
     let panel = rect(x, y, w, h);
-    c.surface(panel, Tok::Panel, 16.);
-    c.hits.push((panel, Ignore));
+    c.popup(panel);
     c.z = 10;
     c.label(
         rect(left, y + 12., 240., 34.),
         "Remote Devices",
         Tok::Text,
-        19.,
-        true,
+        ty::title(),
     );
-    c.button(rect(right - 44., y + 15., 44., 26.), "Esc", Dismiss, false);
+    c.icon_button(
+        rect(right - 30., y + 13., 28., 28.),
+        Icon::Close,
+        "Close|Esc",
+        Dismiss,
+    );
     let status = if d.enabled {
         d.status.as_str()
     } else {
@@ -97,8 +100,7 @@ pub(super) fn draw(c: &mut Canvas, v: &mut View) {
         rect(left + 16., y + 47., w - 80., 24.),
         status,
         Tok::Text2,
-        12.,
-        false,
+        ty::body(),
     );
     c.surface(rect(left, y + 82., w - 48., 1.), Tok::Border, 0.);
     let top = y + 99.;
@@ -107,29 +109,25 @@ pub(super) fn draw(c: &mut Canvas, v: &mut View) {
             rect(left, top, w - 48., 30.),
             format!("Pair with {}?", p.name),
             Tok::Text,
-            18.,
-            true,
+            ty::title(),
         );
         c.label(
             rect(left, top + 36., w - 48., 23.),
             "Approve only if the other device shows this same code.",
             Tok::Text2,
-            14.,
-            false,
+            ty::body(),
         );
         c.label(
             rect(left, top + 68., w - 48., 52.),
             format!("{}  {}", &p.code[..3], &p.code[3..]),
             Tok::AccentFg,
-            33.,
-            true,
+            design::font_bold(33.),
         );
         c.label(
             rect(left, top + 131., w - 48., 25.),
             "This grants full access to your files, agents and shell.",
             Tok::Text,
-            13.,
-            true,
+            ty::strong(),
         );
         c.label(
             rect(left, top + 161., w - 48., 24.),
@@ -138,8 +136,7 @@ pub(super) fn draw(c: &mut Canvas, v: &mut View) {
                 d.seconds
             ),
             Tok::Text2,
-            12.,
-            false,
+            ty::body(),
         );
         c.button(
             rect(right - 324., bottom - 34., 76., 34.),
@@ -177,8 +174,7 @@ pub(super) fn draw(c: &mut Canvas, v: &mut View) {
             rect(start, top + 4., space, 30.),
             "Pair a device",
             Tok::Text,
-            18.,
-            true,
+            ty::title(),
         );
         let lines = if d.client_url.is_empty() {
             [
@@ -198,8 +194,7 @@ pub(super) fn draw(c: &mut Canvas, v: &mut View) {
                 rect(start, top + 42. + i as f32 * 21., space, 21.),
                 *line,
                 Tok::Text2,
-                13.,
-                false,
+                ty::body(),
             );
         }
         c.label(
@@ -210,8 +205,7 @@ pub(super) fn draw(c: &mut Canvas, v: &mut View) {
                 d.seconds % 60
             ),
             Tok::AccentFg,
-            13.,
-            true,
+            ty::strong(),
         );
         c.button(
             rect(start, bottom - 34., space - 88., 34.),
@@ -230,15 +224,13 @@ pub(super) fn draw(c: &mut Canvas, v: &mut View) {
             rect(left, top, w - 216., 26.),
             "Access from another device",
             Tok::Text,
-            15.,
-            true,
+            ty::title(),
         );
         c.label(
             rect(left, top + 27., w - 210., 23.),
             "Trusted devices can use your shell, agents and files.",
             Tok::Text2,
-            12.,
-            false,
+            ty::body(),
         );
         if d.enabled {
             c.button(
@@ -270,8 +262,7 @@ pub(super) fn draw(c: &mut Canvas, v: &mut View) {
             rect(left, top + 60., w - 223., 28.),
             hint,
             Tok::Text2,
-            12.,
-            false,
+            ty::body(),
         );
         c.button(
             rect(right - 132., top + 60., 132., 28.),
@@ -283,8 +274,7 @@ pub(super) fn draw(c: &mut Canvas, v: &mut View) {
             rect(left, top + 105., w - 170., 25.),
             format!("Trusted devices   ·   {}", d.trusted.len()),
             Tok::Text,
-            14.,
-            true,
+            ty::strong(),
         );
         let rows = ((bottom - top - 132.) / 44.).floor().max(1.) as usize;
         v.skip = v.skip.min(d.trusted.len().saturating_sub(rows));
@@ -309,8 +299,7 @@ pub(super) fn draw(c: &mut Canvas, v: &mut View) {
                 rect(left, top + 143., w - 48., 24.),
                 "No devices paired yet.",
                 Tok::Text2,
-                13.,
-                false,
+                ty::body(),
             );
         }
         for (i, t) in d.trusted.iter().skip(v.skip).take(rows).enumerate() {
@@ -320,8 +309,7 @@ pub(super) fn draw(c: &mut Canvas, v: &mut View) {
                 rect(left + 10., ty, w - 330., 40.),
                 short(&t.name, 28),
                 Tok::Text,
-                13.,
-                true,
+                ty::strong(),
             );
             c.label(
                 rect(right - 257., ty, 158., 40.),
@@ -337,13 +325,14 @@ pub(super) fn draw(c: &mut Canvas, v: &mut View) {
                     short(&t.id, 9)
                 ),
                 Tok::Text2,
-                12.,
-                false,
+                ty::body(),
             );
-            c.button(
-                rect(right - 87., ty + 6., 80., 28.),
+            c.tool(
+                rect(right - 87., ty + 8., 80., 24.),
+                None,
                 "Revoke",
                 Device(D::Revoke(t.id.clone())),
+                ButtonKind::Destructive,
                 false,
             );
         }

@@ -30,14 +30,12 @@ pub(super) fn find(c: &mut Canvas, v: &mut View) {
             rect(start, y, 128., height),
             "Find in terminal",
             Tok::Text,
-            14.,
-            true,
+            ty::strong(),
         );
     }
     v.input_rect = Some(field);
-    c.surface(field, Tok::Accent, 8.);
+    c.field(field, true);
     c.z += 1;
-    c.surface(inset(field, 1.5), Tok::Field, 7.);
     let empty = v.input.is_empty();
     let clear = !empty && field.width() > 115.;
     let text_area = rect(
@@ -55,8 +53,7 @@ pub(super) fn find(c: &mut Canvas, v: &mut View) {
                 "Search screen and scrollback…"
             },
             Tok::Text3,
-            13.,
-            false,
+            ty::body(),
         );
     } else {
         let start = v
@@ -65,13 +62,13 @@ pub(super) fn find(c: &mut Canvas, v: &mut View) {
             .count()
             .saturating_sub((text_area.width() / 8.).max(1.) as usize);
         let suffix: String = v.input.chars().skip(start).collect();
-        c.label(text_area, format!("{suffix}|"), Tok::Text, 14., false);
+        c.label(text_area, format!("{suffix}|"), Tok::Text, ty::body());
         if clear {
-            c.button(
+            c.icon_button(
                 rect(field.max.x - 31., field.min.y + 3., 27., button - 6.),
-                "×",
+                Icon::Close,
+                "Clear",
                 TerminalTask(Task::Clear),
-                false,
             );
         }
     }
@@ -100,24 +97,39 @@ pub(super) fn find(c: &mut Canvas, v: &mut View) {
         } else {
             Tok::Text
         },
-        12.,
-        true,
+        ty::strong(),
     );
     let controls = field.max.x + status_width;
-    for (i, (name, action, on)) in [
-        ("Aa", TerminalTask(Task::Case), v.terminal.exact),
-        ("↑", TerminalTask(Task::Step(-1)), false),
-        ("↓", TerminalTask(Task::Step(1)), false),
-        (if compact { "×" } else { "Esc" }, Dismiss, false),
+    c.tool(
+        rect(controls, field.min.y, button, button),
+        None,
+        "Aa",
+        TerminalTask(Task::Case),
+        ButtonKind::Ghost,
+        v.terminal.exact,
+    );
+    for (i, (icon, help, action)) in [
+        (
+            Icon::ChevronUp,
+            "Previous match",
+            TerminalTask(Task::Step(-1)),
+        ),
+        (Icon::ChevronDown, "Next match", TerminalTask(Task::Step(1))),
+        (Icon::Close, "Close|Esc", Dismiss),
     ]
     .into_iter()
     .enumerate()
     {
-        c.button(
-            rect(controls + i as f32 * pitch, field.min.y, button, button),
-            name,
+        c.icon_button(
+            rect(
+                controls + (i + 1) as f32 * pitch,
+                field.min.y,
+                button,
+                button,
+            ),
+            icon,
+            help,
             action,
-            on,
         );
     }
 }
@@ -136,14 +148,13 @@ pub(super) fn paste_review(c: &mut Canvas, v: &mut View) {
     let panel = Rect::from_center_size(v.size / 2., Vec2::new(width, height));
     let x = panel.min.x;
     let y = panel.min.y;
-    c.surface(panel, Tok::Panel, 14.);
-    c.hits.push((panel, Ignore));
+    c.popup(panel);
+    c.z += 1;
     c.label(
         rect(x + 16., y + 6., width - 32., 32.),
         "Paste may run commands",
         Tok::Text,
-        16.,
-        true,
+        ty::title(),
     );
     let content = rect(x + 12., y + 42., width - 24., height - 108.);
     c.surface(content, Tok::Field, 8.);
@@ -163,8 +174,7 @@ pub(super) fn paste_review(c: &mut Canvas, v: &mut View) {
             ),
             line,
             Tok::Text,
-            13.,
-            false,
+            ty::body(),
         );
     }
     let bottom = panel.max.y - 53.;
@@ -173,8 +183,7 @@ pub(super) fn paste_review(c: &mut Canvas, v: &mut View) {
         rect(x + 16., bottom, width - 206., 38.),
         format!("{} / {}", (v.skip + capacity).min(rows.len()), rows.len()),
         Tok::Text3,
-        12.,
-        false,
+        ty::body(),
     );
     c.button(
         rect(right - 176., bottom, 84., 39.),
