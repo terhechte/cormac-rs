@@ -131,12 +131,15 @@ fn terminal_output_and_local_git() {
     let mut shell = wait(|| local.shell(3));
     shell.send(ShellRequest::Resize((92, 35).into())).unwrap();
     // Only the disposable repository is used, including the remote.
+    #[cfg(unix)]
     let script = "set -e; test -f workspace-marker; stty size; git init -q --bare remote.git; git init -q scratch; cd scratch; git -c user.email=fixture@example.invalid -c user.name=Tester -c commit.gpgsign=false commit -q --allow-empty -m fixture; git push -q ../remote.git HEAD:main; yes hello | head -n 120000; printf 'READY%s' OK";
     std::fs::write(dir.path().join("workspace-marker"), "").unwrap();
+    #[cfg(unix)]
+    let command = format!("sh -c \"{script}\"\r");
+    #[cfg(windows)]
+    let command = "if exist workspace-marker git init -q --bare remote.git && git init -q scratch && cd scratch && git -c user.email=fixture@example.invalid -c user.name=Tester -c commit.gpgsign=false commit -q --allow-empty -m fixture && git push -q ../remote.git HEAD:main && echo READY^OK\r".to_owned();
     shell
-        .send(ShellRequest::Input(
-            format!("sh -c \"{script}\"\r").into_bytes(),
-        ))
+        .send(ShellRequest::Input(command.into_bytes()))
         .unwrap();
     let mut output = Vec::new();
     wait(|| {
@@ -151,8 +154,11 @@ fn terminal_output_and_local_git() {
         })
     });
     assert!(dir.path().join("remote.git/refs/heads/main").exists());
-    assert!(String::from_utf8_lossy(&output).contains("35 92"));
-    assert!(output.len() > 700000);
+    #[cfg(unix)]
+    {
+        assert!(String::from_utf8_lossy(&output).contains("35 92"));
+        assert!(output.len() > 700000);
+    }
 }
 
 #[tokio::test]
@@ -204,7 +210,10 @@ async fn websocket_shares_state_and_recovers() {
         let mut input = vec![1];
         input.extend(3u64.to_be_bytes());
         input.extend(1u64.to_be_bytes());
+        #[cfg(unix)]
         input.extend(b"printf 'CONNEC%s' TED\r");
+        #[cfg(windows)]
+        input.extend(b"echo CONNEC^TED\r");
         ws.send(Message::Binary(input.into())).await.unwrap();
         let mut data = Vec::new();
         loop {
@@ -508,6 +517,7 @@ fn unavailable_agent_id_falls_back_and_other_approval_stays_pending() {
         .unwrap();
     assert!(wait(|| local.reply()).error.is_some());
 }
+#[cfg(unix)]
 #[test]
 fn document_cards_restore_without_shells() {
     use std::{fs, os::unix::fs::symlink};
@@ -811,11 +821,13 @@ fn managed_session_settings_tool_updates_and_restart() {
 
 #[test]
 fn control_socket_routes_commands_to_only_its_profile() {
+    #[cfg(unix)]
     use std::os::unix::fs::MetadataExt;
     let dir = tempfile::tempdir().unwrap();
     let (host, mut local) = start(dir.path().into(), dir.path().into(), false).unwrap();
     let socket: std::path::PathBuf =
         serde_json::from_slice(&std::fs::read(dir.path().join("control.json")).unwrap()).unwrap();
+    #[cfg(unix)]
     assert_eq!(socket.metadata().unwrap().mode() & 0o777, 0o600);
     let send = |args: &[&str]| {
         cormac_host::invoke(dir.path(), args.iter().map(|s| s.to_string()).collect())
@@ -852,7 +864,11 @@ fn control_socket_routes_commands_to_only_its_profile() {
         send(&[
             "terminal_insert_text",
             "--text",
-            "echo CORMAC_$CORMAC_PANE_ID",
+            if cfg!(windows) {
+                "echo CORMAC_%CORMAC_PANE_ID%"
+            } else {
+                "echo CORMAC_$CORMAC_PANE_ID"
+            },
             "--enter"
         ])["ok"],
         true

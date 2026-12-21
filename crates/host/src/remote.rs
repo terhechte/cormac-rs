@@ -3,101 +3,76 @@
 //! Engine-specific commands and process handles stay on the host.
 use super::*;
 use axum::extract::ws::Message;
-use serde::Deserialize;
 use tokio::{sync::Semaphore, time::timeout};
 
-#[cfg(unix)]
 mod chromium;
 #[cfg(unix)]
 mod unix;
 
-#[derive(Debug, Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
-enum Action {
-    Navigate {
-        url: String,
-    },
-    Resize {
-        width: u16,
-        height: u16,
-    },
-    Visible {
-        visible: bool,
-    },
-    Back,
-    Forward,
-    Reload,
-    Pointer {
-        event: Pointer,
-        x: u16,
-        y: u16,
-        button: Button,
-        buttons: u8,
-        clicks: u8,
-        modifiers: u8,
-        dx: i16,
-        dy: i16,
-    },
-    Key {
-        down: bool,
-        code: String,
-        key: String,
-        vk: u16,
-        modifiers: u8,
-        repeat: bool,
-    },
-    Paste {
-        text: String,
-    },
-}
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Pointer {
-    Down,
-    Up,
-    Move,
-    Wheel,
-}
-#[derive(Debug, Deserialize, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
-enum Button {
-    Left,
-    Middle,
-    Right,
-    None,
-}
-
-enum Output {
-    Frame(Vec<u8>),
-    Page {
-        url: String,
-        title: String,
-        back: bool,
-        forward: bool,
-    },
-    Error(String),
-}
+#[cfg(windows)]
+mod windows;
+use cormac_core::browser::{Action, Output, Pointer};
 
 /// Engine boundary. Platform implementations consume the same typed input and
 /// emit the same frames, regardless of how the platform starts the renderer.
-struct Session {
+pub(super) struct Session {
     input: mpsc::Receiver<Action>,
     output: mpsc::Sender<Output>,
 }
 impl Session {
     async fn run(self) -> std::io::Result<()> {
         #[cfg(unix)]
-        {
-            let (_process, input, output) = unix::spawn()?;
-            chromium::run(self, input, output).await
-        }
-        #[cfg(not(unix))]
-        {
-            Err(std::io::Error::other(
-                "Host browsing needs a browser backend for this platform.",
-            ))
-        }
+        let (_process, input, output) = unix::spawn()?;
+        #[cfg(windows)]
+        let (_process, input, output) = windows::spawn()?;
+        chromium::run(self, input, output).await
     }
+}
+
+struct Desktop {
+    input: mpsc::Sender<Action>,
+    output: mpsc::Receiver<Output>,
+}
+impl cormac_core::browser::Channel for Desktop {
+    fn send(&self, event: Action) {
+        if let Action::Navigate { url } = &event
+            && web_address(url).is_none()
+        {
+            return;
+        }
+        let _ = self.input.try_send(event);
+    }
+    fn poll(&mut self) -> Option<Output> {
+        self.output.try_recv().ok()
+    }
+}
+pub(super) fn desktop(service: &Service) -> Box<dyn cormac_core::browser::Channel> {
+    let (tx, input) = mpsc::channel(128);
+    let (output, rx) = mpsc::channel(3);
+    let _ = service.tx.send(Signal::Browser(Session { input, output }));
+    Box::new(Desktop {
+        input: tx,
+        output: rx,
+    })
+}
+pub(super) fn start(session: Session, slots: Arc<Semaphore>) {
+    tokio::spawn(async move {
+        let sender = session.output.clone();
+        let Ok(_permit) = slots.try_acquire_owned() else {
+            let _ = sender
+                .send(Output::Error(
+                    "Four browser sessions are open. Close a browser card and retry.".into(),
+                ))
+                .await;
+            return;
+        };
+        tokio::select! {
+            _=sender.closed()=>{},
+            res=session.run()=>if let Err(err)=res {
+                let _=sender.send(Output::Error(err.to_string())).await;
+            },
+        }
+    });
 }
 
 fn message(event: Output) -> Message {

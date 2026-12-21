@@ -1,6 +1,6 @@
-# Cormac for macOS
+# Cormac for macOS, Linux and Windows
 
-Cormac keeps terminals, ACP agents, file browsers, image previews and web pages side by side in a horizontal workspace. Each project has a folder, a tab, a selected pane and an optional Quick Terminal. The Mac owns the processes. Closing the window hides the app and leaves work running. Click Cormac in the Dock to return. Use **⌘Q** to save and shut down.
+Cormac keeps terminals, ACP agents, file browsers, image previews and web pages side by side in a horizontal workspace. Each project has a folder, a tab, a selected pane and an optional Quick Terminal. The host owns the processes. On macOS, closing the window hides the app and leaves work running. Click Cormac in the Dock to return. Use **⌘Q** to save and shut down.
 
 ## Run
 
@@ -16,9 +16,32 @@ export PATH="$HOME/.cargo/bin:$PATH"
 
 The script builds an ad-hoc signed development app. Pass `release` for an optimized build. You can also use `cargo run --locked -- /path/to/project`. The optional folder seeds a new profile and defaults to your home directory. Subsequent launches restore the saved workspace. Use the **+** beside the project tabs to open another folder.
 
+### Linux and Windows
+
+Use stable Rust with a native C/C++ toolchain. On Linux, use an X11 or XWayland session with a working graphics driver, Fontconfig, pkg-config and a desktop portal for file dialogs. On Windows, use the MSVC Rust toolchain with the Visual Studio C++ build tools and Windows SDK. The PTY runs through ConPTY. Use a recent Windows 10 or Windows 11 installation.
+
+From the Cormac checkout, run `cargo run --locked -- /path/to/project` on Linux or `cargo run --locked -- 'C:\Users\me\project'` in PowerShell. Omit the folder to start at home. Closing the native window quits Cormac on these two platforms. Minimize it to leave sessions running.
+
+| Action | Linux and Windows |
+| --- | --- |
+| Commands, settings | Ctrl+Shift+K, Ctrl+Shift+, |
+| Switch projects | Ctrl+Shift+1 through Ctrl+Shift+0 |
+| New card, new agent, browser | Ctrl+Shift+N, Ctrl+Shift+J, Ctrl+Shift+T |
+| Previous or next card | Ctrl+Shift+[ or Ctrl+Shift+] |
+| Split rows or columns | Ctrl+Shift+D or Ctrl+Shift+Alt+D |
+| Current or all-project minimap | Ctrl+Shift+. or Ctrl+Shift+M |
+| Find files, search conversations | Ctrl+Shift+P, Ctrl+Shift+F |
+| Copy selection, paste in a terminal | Ctrl+Shift+C, Ctrl+Shift+V |
+
+Open **Menu** to see the rest of the bindings. **Remote Devices**, **Open Web Client**, **Copy Web Link** and **Stop Web Access** are available from the command palette. To serve the bundled web client, build it with the shell scripts below or copy the generated `Build/Web` directory to `Web` beside the executable. The static pairing site and the host assets use different packaging.
+
+Windows and Linux render PDFs with Hayro and preview PNG, JPEG, GIF, WebP, TIFF, BMP, ICO and SVG files. Browser cards use a compatible installed Chrome, Chromium or Edge browser via private pipes. Set `CORMAC_CHROMIUM` to an absolute executable path if discovery fails. Click the address bar or use Ctrl+L, then enter an HTTP(S) URL or a search. For local HTML, run a development server. The renderer uses a temporary profile and shares the four-session limit with remote Host panes. The page survives switching cards. Closing its card discards that session. Audio, file transfers and browser dialogs are unavailable in this mode.
+
+To exercise these renderers on a Mac, run `cargo run --locked --features portable`. This keeps the native macOS window and substitutes the cross-platform browser and preview backends. It does not exercise Windows pipe creation or Linux window management.
+
 ## Web access
 
-The Mac runs the workspace and its processes. Use a WebGPU browser to connect. Web and remote access are off by default. Choose a private loopback link for local use or [pair a device with iroh](#pair-a-device-with-iroh) for remote access.
+The host runs the workspace and its processes. Use a WebGPU browser to connect. Web and remote access are off by default. Choose a private loopback link for local use or [pair a device with iroh](#pair-a-device-with-iroh) for remote access.
 
 ### Build and connect
 
@@ -34,19 +57,19 @@ cargo install wasm-bindgen-cli --version 0.2.130 --locked
 
 The build flag `--web` refreshes and bundles the browser client. Use `release --web` for an optimized Mac app. Without the flag the script reuses any existing `Build/Web` output. Rebuild both parts after changing shared code.
 
-1. In the Mac app, choose **Workspace → Open Web Client** to start the local server and launch your default browser. **Copy Web Link** also starts the server and puts the private link on your clipboard. Both actions are available from **⌘K**.
-2. **Treat the link as a password.** Anyone who can reach the listener with this link can run commands as your Mac user, access files, search history and control agents. Keep it out of shared logs and screenshots. The page removes the key from the address bar and keeps it in memory for reconnects. After a reload, reopen the original link or paste it into the connection form.
-3. Choose **Workspace → Stop Web Access** or click **Web on · Stop** in the Mac footer to disconnect browsers and revoke the link. Starting again creates a fresh link. Hiding the Mac window or closing a browser tab keeps the server and workspace running. Quitting Cormac stops both.
+1. In the native command palette, choose **Open Web Client** to start the local server and launch your default browser. **Copy Web Link** also starts the server and puts the private link on your clipboard. Open the palette with **⌘K** on macOS or **Ctrl+Shift+K** on Windows and Linux.
+2. **Treat the link as a password.** Anyone who can reach the listener with this link can run commands as the host user, access files, search history and control agents. Keep it out of shared logs and screenshots. The page removes the key from the address bar and keeps it in memory for reconnects. After a reload, reopen the original link or paste it into the connection form.
+3. Choose **Stop Web Access** or click **Web on · Stop** in the app footer to disconnect browsers and revoke the link. Starting again creates a fresh link. Hiding the macOS window or closing a browser tab keeps the server and workspace running. Quitting Cormac stops both.
 
 ### Pair a device with iroh
 
-1. On the Mac, open **Workspace → Remote Devices** or search for **Remote Devices** with **⌘K**. Choose **Enable iroh**. The app contacts the n0 discovery and relay services and shows its connection status. Leave this Mac awake with Cormac running.
-2. On the other device, open the static client as described below. On the Mac, click **Pair device**. The invitation expires after three minutes and accepts one pairing request. Closing the pairing panel cancels an outstanding invitation.
-3. Choose **Scan QR code** in the web client and point the camera at the Mac. The scanner decodes frames locally. You can also use **Copy invitation** on the Mac and paste it into the client. When a trusted client URL is configured, your phone’s camera can open the link directly.
-4. Name the device and click **Pair**. Compare the six digits on both screens. Only choose **Approve device** on the Mac when they match and you initiated the connection. **Deny** cancels the invitation. **Approving grants full workspace access, including shell commands and files.**
-5. To return, open the same client site in the same browser profile. Choose **Connect** beside the saved Mac identifier. If you quit Cormac, enable iroh again after restarting. The trust list survives a restart.
+1. Choose **Remote Devices** from the command palette on the host. Choose **Enable iroh**. The app contacts the n0 discovery and relay services and shows its connection status. Leave this host awake with Cormac running.
+2. On the other device, open the static client as described below. On the host, click **Pair device**. The invitation expires after three minutes and accepts one pairing request. Closing the pairing panel cancels an outstanding invitation.
+3. Choose **Scan QR code** in the web client and point the camera at the host. The scanner decodes frames locally. You can also use **Copy invitation** on the host and paste it into the client. When a trusted client URL is configured, your phone’s camera can open the link directly.
+4. Name the device and click **Pair**. Compare the six digits on both screens. Only choose **Approve device** on the host when they match and you initiated the connection. **Deny** cancels the invitation. **Approving grants full workspace access, including shell commands and files.**
+5. To return, open the same client site in the same browser profile. Choose **Connect** beside the saved host identifier. If you quit Cormac, enable iroh again after restarting. The trust list survives a restart.
 
-Use **Revoke** on the Mac to disconnect that device and remove its authorization, including while remote access is off. **Forget** in the browser deletes the local identity for that Mac. Use both when retiring a device. **Turn off remote** disconnects iroh without stopping a separate loopback web client. **Stop Web Access** stops both. Hiding the native window keeps the sessions running.
+Use **Revoke** on the host to disconnect that device and remove its authorization, including while remote access is off. **Forget** in the browser deletes the local identity for that host. Use both when retiring a device. **Turn off remote** disconnects iroh without stopping a separate loopback web client. **Stop Web Access** stops both. Hiding the native window keeps the sessions running.
 
 #### Run the client without hosting a site
 
@@ -56,29 +79,29 @@ The web build creates `Build/Site/` and `Build/Cormac-Web.zip`. Copy the ZIP to 
 python3 -m http.server 8765 --bind 127.0.0.1
 ```
 
-Open [the local client](http://127.0.0.1:8765/) on that computer. The static server serves only the UI. The browser connects to the Mac through iroh. Keep the port consistent because browser storage belongs to the origin. Do not serve the repository or profile directory.
+Open [the local client](http://127.0.0.1:8765/) on that computer. The static server serves only the UI. The browser connects to the host through iroh. Keep the port consistent because browser storage belongs to the origin. Do not serve the repository or profile directory.
 
 #### Configure a phone camera link later
 
-Deploy the **contents** of `Build/Cormac-Web.zip` at a dedicated HTTPS origin that you control. The files work at the site root or under a directory. Serve JavaScript as JavaScript and the two `.bin` files as ordinary binary files. The client decompresses the WebAssembly itself. No server API, reverse proxy, session data or secret key goes into this deployment. Update the static files together with the Mac application.
+Deploy the **contents** of `Build/Cormac-Web.zip` at a dedicated HTTPS origin that you control. The files work at the site root or under a directory. Serve JavaScript as JavaScript and the two `.bin` files as ordinary binary files. The client decompresses the WebAssembly itself. No server API, reverse proxy, session data or secret key goes into this deployment. Update the static files together with the native application.
 
 In **Remote Devices → Set client URL…**, enter the HTTPS directory, for example `https://your-site.example/cormac/`, and save. Choose **Pair device** to generate a link. Select the URL with **⌘A**, delete it and save an empty value to return to in-app scanning. Keep the site free of third-party scripts. Code served by that origin can use paired credentials. Changing the URL does not revoke devices paired through a previous deployment.
 
-The browser stores a private iroh identity per paired Mac in IndexedDB. Clearing site data or switching browsers requires pairing again. The Mac stores its identity and trusted public keys in `devices.json` in the private profile directory. Keep this file private and out of shared folders. QR invitations are short-lived and kept in memory. An invitation in a link uses the URL fragment. Treat it as sensitive until it expires.
+The browser stores a private iroh identity per paired host in IndexedDB. Clearing site data or switching browsers requires pairing again. The host stores its identity and trusted public keys in `devices.json` in the private profile directory. Keep this file private and out of shared folders. QR invitations are short-lived and kept in memory. An invitation in a link uses the URL fragment. Treat it as sensitive until it expires.
 
 #### Transport
 
-The Mac uses iroh with n0 discovery and relays. The browser uses encrypted iroh streams over relay WebSockets. The relay and discovery infrastructure see network metadata. A native iroh peer can also use direct UDP. The public website serves static files only. Local Axum access stays bound to loopback. Avoid publishing the loopback server or forwarding a private web link to a hosted site.
+The host uses iroh with n0 discovery and relays. The browser uses encrypted iroh streams over relay WebSockets. The relay and discovery infrastructure see network metadata. A native iroh peer can also use direct UDP. The public website serves static files only. Local Axum access stays bound to loopback. Avoid publishing the loopback server or forwarding a private web link to a hosted site.
 
 ### Connect through SSH instead
 
-The local Axum server listens only on `127.0.0.1`. If you already have SSH access to the Mac, use **Copy Web Link**, then run a tunnel on the other computer. Replace both instances of `8765` with the port in your link and replace `user@your-mac` with your SSH destination.
+The local Axum server listens only on `127.0.0.1`. If you already have SSH access to the host, use **Copy Web Link**, then run a tunnel on the other computer. Replace both instances of `8765` with the port in your link and replace `user@your-mac` with your SSH destination.
 
 ```sh
 ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8765:127.0.0.1:8765 user@your-mac
 ```
 
-Leave SSH running and open the original private link in the other computer’s browser. Keep the exact `127.0.0.1` address and port because the server checks the host and browser origin. Stop web access on the Mac when finished. Do not publish the HTTP listener on a network.
+Leave SSH running and open the original private link in the other computer’s browser. Keep the exact `127.0.0.1` address and port because the server checks the host and browser origin. Stop web access on the host when finished. Do not publish the HTTP listener on a network.
 
 ### Browser behavior
 
@@ -86,9 +109,17 @@ Workspace changes are shared. Each client controls its own focus and view. Every
 
 After an interruption the browser reconnects and receives the current workspace and a checkpoint for each running terminal. Checkpoints include the normal and alternate screens, cursor, character styles, input modes and up to 2,000 rows of scrollback. If a checkpoint exceeds 2 MiB, Cormac restores both screens without older scrollback. Terminal graphics and custom palette overrides are outside the checkpoint format. A local selection or scroll position can reset.
 
-Cormac leaves the shell running on the Mac through a disconnect. Quitting the Mac app still ends the processes. The browser never automatically repeats a command, prompt, approval or keystroke after a disconnect. Check the workspace before retrying.
+Cormac leaves the shell running on the host through a disconnect. Quitting the native app still ends the processes. The browser never automatically repeats a command, prompt, approval or keystroke after a disconnect. Check the workspace before retrying.
 
-File browsing, image previews, agent attachments and project paths refer to the Mac. Enter absolute Mac paths where a native file picker would normally appear. The web client cannot upload files to the workspace or open files in Mac apps. Use the on-screen controls if the browser reserves a shortcut.
+File browsing, image previews, agent attachments and project paths refer to the host. Enter absolute host paths where a native file picker would normally appear. The web client cannot upload files to the workspace or open files in desktop apps. Use the on-screen controls if the browser reserves a shortcut.
+
+### Phones and tablets
+
+Use the same web client and private link or device pairing. On a touch screen, swipe left or right across the canvas or tap the arrows to switch cards. Tap the project name for the all-project minimap or the card title for the current project. Swipe vertically to scroll, including in menus. Swipe horizontally in the current-project minimap to reveal more cards.
+
+The touch view fits one card to the viewport. Below 700 CSS pixels wide or 460 high, it shows the selected pane alone. The numbered pane button cycles through splits. Changing the viewport leaves the saved split tree and card widths intact. In a short viewport use **Menu** to access commands from the bottom bar.
+
+Tap a terminal, agent composer or search field to open the software keyboard. The extra key row includes Escape, Tab, Ctrl C and arrows. **Done** dismisses the keyboard. Touch input inside an embedded web page belongs to that page, so use the header arrows to leave its card. A WebGPU-capable browser is required.
 
 ### Browser panes on the web
 
@@ -101,7 +132,7 @@ Choose **+ Card → Web browser**. Type an address, a search or a development UR
 
 Loopback addresses and DuckDuckGo searches default to **Host**. Other addresses default to **Embed**. Selecting a mode overrides that choice for the pane until you reload Cormac’s web client. If a site refuses to load in an iframe, click **Try Host**. The external arrow always opens a new tab on the viewing device.
 
-**Host** requires Chrome, Chromium or Microsoft Edge installed on the Mac. Set `CORMAC_CHROMIUM` to an absolute executable path before launching Cormac to use another compatible installation. Each Host pane gets a fresh profile separate from native WebKit and your personal browser. Up to four Host sessions can run at once across clients. Opening the minimap or changing projects pauses frame delivery and retains the page. Switching to Embed, closing the pane, disconnecting or stopping web access ends that session and discards its temporary profile.
+**Host** requires Chrome, Chromium or Microsoft Edge installed on the host. Set `CORMAC_CHROMIUM` to an absolute executable path before launching Cormac to use another compatible installation. Each Host pane gets a fresh profile separate from native WebKit and your personal browser. Up to four Host sessions can run at once across clients. Opening the minimap or changing projects pauses frame delivery and retains the page. Switching to Embed, closing the pane, disconnecting or stopping web access ends that session and discards its temporary profile.
 
 The host streams JPEG frames and accepts pointer, scroll, keyboard and text paste events. Use **Shift+Escape** to move keyboard focus out of the stream. Audio, file transfers and browser dialogs are unsupported. Both modes accept HTTP and HTTPS. Serve local HTML from a development server to access it from the web client.
 
@@ -112,6 +143,8 @@ Addresses entered in the toolbar update the shared workspace. The Host toolbar t
 Run `./scripts/build-web.sh` and then `cargo run --locked -- --web` to print a private link on startup. Use `--web-port 8765` in place of `--web` for a fixed port. Run only one instance per profile. The CLI uses `Build/Web` and the app uses its bundled resources. Set `CORMAC_WEB_DIR` only to a trusted directory containing the matching `cormac.js`, `cormac_bg.wasm`, `link.js`, `link_bg.wasm` and optional gzip copies.
 
 ## Work in a project
+
+The shortcuts below use macOS notation. See [Linux and Windows](#linux-and-windows) for PC bindings.
 
 | Action | Keys or gesture |
 | --- | --- |
@@ -168,15 +201,15 @@ Use a numeric prefix to repeat movement. In Files, images and agent transcripts,
 
 Choose **File browser**, **Image or PDF preview** or **Web browser** in **+ Card**. You can also drop a folder, picture, PDF or HTML file from Finder onto the workspace. A drop uses the first item and reuses a matching pane under the pointer. The current folder, image path and last page URL are restored when you relaunch Cormac.
 
-**Find project files** (⌘P) matches names and relative paths, ignoring case. Return opens a matching folder, previews an image or PDF, or selects another file in its containing folder. The Mac checks up to 100,000 directory entries and returns up to 100 matches. It skips symbolic links and directories named `.git`, `target`, `node_modules`, `.build` or `.venv`.
+**Find project files** (⌘P) matches names and relative paths, ignoring case. Return opens a matching folder, previews an image or PDF, or selects another file in its containing folder. The host checks up to 100,000 directory entries and returns up to 100 matches. It skips symbolic links and directories named `.git`, `target`, `node_modules`, `.build` or `.venv`.
 
 **Files** opens at the project root. Use the breadcrumb trail or back and forward buttons, double-click a folder, or move up with ⌘↑. Type to filter, press Escape to clear and click a column heading to sort. The eye button shows hidden files. ⌘R refreshes the listing, which is limited to 20,000 entries. Shift-click selects a range and ⌘-click toggles individual items. ⌘C copies paths and ⇧⌘R reveals items in Finder. **Terminal here** opens a shell in the displayed folder.
 
-Double-click or press Return to open a picture, PDF or HTML file beside Files. Other files open in their default macOS applications. Press Space on a picture to reuse the next image pane if it’s empty or showing the same folder. Return opens a separate card for comparisons.
+Double-click or press Return to open a picture or PDF beside Files. On macOS, this also works for local HTML files. The native app opens other files in their default applications. Press Space on a picture to reuse the next image pane if it’s empty or showing the same folder. Return opens a separate card for comparisons.
 
-**PDF preview** renders one page at a time on the Mac. Use ← and → or the footer buttons to change pages. Each viewer has an independent page and zoom. Previews use up to 2560 pixels on the longest edge and support unprotected PDFs up to 128 MiB.
+**PDF preview** renders one page at a time on the host. Use ← and → or the footer buttons to change pages. Each viewer has an independent page and zoom. Previews use up to 2560 pixels on the longest edge and support unprotected PDFs up to 128 MiB.
 
-**Image preview** supports PNG, JPEG, GIF, WebP, TIFF, BMP, HEIC, HEIF, AVIF, ICO, ICNS and SVG. Raster support depends on macOS ImageIO. It displays the first frame and uses a preview up to 4096 pixels on the longest edge. File limits are 128 MiB for raster images and 8 MiB for SVG. SVG previews do not load external files.
+**Image preview** on macOS supports PNG, JPEG, GIF, WebP, TIFF, BMP, HEIC, HEIF, AVIF, ICO, ICNS and SVG. Raster support depends on macOS ImageIO. It displays the first frame and uses a preview up to 4096 pixels on the longest edge. File limits are 128 MiB for raster images and 8 MiB for SVG. SVG previews do not load external files.
 
 | Image action | Keys or gesture |
 | --- | --- |
@@ -223,24 +256,24 @@ cormac-rs settings_set --key terminal_font_size --value 16
 
 Each command returns JSON with `ok`, `result` and `error`. Use IDs from `state` with `--workspace`, `--card` or `--pane` to avoid depending on the remembered selection. For example, `"$CORMAC_CTL" terminal_read_scrollback --pane "$CORMAC_PANE_ID"` reads the current terminal. Close actions require an explicit target and `--yes`. Use `restart_agent` to reconnect or `restart_agent --fresh --yes` for a new conversation. Managed profile keys use `@registry/<id>`.
 
-Terminal input queues the supplied bytes and adds Return only with `--enter`. Browser inspection reports the URL and, when available, the Mac WebKit title, loading state and history controls. It does not inspect the DOM or simulate page interactions.
+Terminal input queues the supplied bytes and adds Return only with `--enter`. Browser inspection reports the URL and, when available, the desktop browser title, loading state and history controls. It does not inspect the DOM or simulate page interactions.
 
-The running Mac app accepts local commands from the same user over a private Unix socket. The CLI uses `CORMAC_SOCKET` when set, otherwise it reads the socket path from the active profile. Set `CORMAC_PROFILE` to target a separate profile. These commands can operate other panes in that profile. The socket is independent of the web and iroh listeners.
+The running native app accepts commands through a private Unix socket on macOS and Linux, or an owner-only local named pipe on Windows. In PowerShell, use `& $env:CORMAC_CTL state` inside a Cormac terminal or `.\target\debug\Cormac.exe --ctl state` outside it. Quote Windows ACP program paths with single quotes to preserve backslashes. The CLI uses `CORMAC_SOCKET` when set, otherwise it reads the socket path from the active profile. Set `CORMAC_PROFILE` to target a separate profile. These commands can operate other panes in that profile. The socket is independent of the web and iroh listeners.
 
 ## Search and saved data
 
-⌘F searches indexed text across the current Mac account, including projects Cormac has never opened. Combine terms with filters such as `agent:codex project:hyperUI since:2026-01-01`. Use the arrows and Return to open a result. Scroll to read, or use ⌘C to copy the transcript. Cormac can focus or resume a recorded ACP session with its original project open and launch profile available. Imported provider logs are read-only.
+⌘F searches indexed text across the current host account, including projects Cormac has never opened. Combine terms with filters such as `agent:codex project:hyperUI since:2026-01-01`. Use the arrows and Return to open a result. Scroll to read, or use ⌘C to copy the transcript. Cormac can focus or resume a recorded ACP session with its original project open and launch profile available. Imported provider logs are read-only.
 
 The [adapted aissence readers](crates/history/NOTICE.md) and normalize-chat-sessions cover Codex, Claude Code, Gemini, Pi, OMP, OpenCode, Kimi, Amp, Antigravity, VS Code Copilot and Crush. Coverage depends on readable stores and supported formats. Project-local Crush databases are found through registered project roots and Spotlight. Discovery runs on startup and every five minutes. Some shared stores require a full reread. Missing folder metadata does not exclude a session.
 
-The profile defaults to `~/Library/Application Support/Cormac Rust`. It can contain sensitive local text in plaintext. Keep it private. Only one host can open a given profile.
+The default profile is `~/Library/Application Support/Cormac Rust` on macOS, `$XDG_DATA_HOME/Cormac Rust` (normally under `~/.local/share`) on Linux and `%LOCALAPPDATA%\Cormac Rust` on Windows. It can contain sensitive local text in plaintext. Keep it private. Only one host can open a given profile.
 
 | File | Contents |
 | --- | --- |
 | `devices.json` | Private iroh host identity, trusted client URL and device public keys |
 | `workspace.json` | Versioned layout, settings, launch commands, selections, session IDs, paths and page URLs |
 | `agents.json` and `Agents/` | Private registry launch details and managed downloads |
-| `control.json` | Path to the running host’s local automation socket |
+| `control.json` | Address of the running host’s local socket or named pipe |
 | `history.json` | Last 256 KiB of plain terminal text per pane at clean quit |
 | `conversations.db` | Cormac’s own ACP transcripts saved after turns |
 | `sessions.db` | Rebuildable SQLite FTS5 index including imported text |
@@ -250,7 +283,7 @@ Set `CORMAC_PROFILE` to a separate directory for testing. Set `CORMAC_NO_INDEX=1
 ## Architecture and verification
 
 - `cormac-core` defines the workspace tree, edits, commands, replies, snapshots and client interface.
-- `cormac-host` owns the Tokio runtime, processes, persistence and history workers. The Mac client uses in-process channels. Folder listings and decoded previews are returned on demand to the requesting client and excluded from workspace snapshots and the replay cache. Only the host opens PTYs and starts agents.
+- `cormac-host` owns the Tokio runtime, processes, persistence and history workers. The native client uses in-process channels. Folder listings and decoded previews are returned on demand to the requesting client and excluded from workspace snapshots and the replay cache. Only the host opens PTYs and starts agents.
 - `cormac-ui` runs the common hyperUI workspace with TerminalPlugin and ConversationPlugin. Each client owns its focus, overlays and scrolling. Files and image rendering are shared with the WASM build. The macOS browser plugin positions WebKit. The WebAssembly plugin sends the same pane rectangles and visibility changes to the DOM.
 - `cormac-history` contains the provider readers, conversation archive and index.
 - `cormac-link` implements the shared iroh stream framing, browser transport and QR decoder. The native host alone manages invitations, approval and revocation. A single authenticated connection carries the workspace and separate streams for Host browser panes.
@@ -262,9 +295,9 @@ Each live terminal has a headless Rio parser on the host. Keep `rio-vt` in sync 
 
 `Service::serve_web` starts the opt-in Axum listener. It serves only the bootstrap and build artifacts. The browser sends the random key from the link fragment as its first WebSocket message. The host checks it before sending workspace data. Dropping the server closes the listener and active connections. A separate `Service::router` adapter for trusted loopback integrations uses a bearer token, rejects browser origins and accepts an optional `X-Cormac-Client` for command deduplication. Both adapters share the session handler at `/v1/ws`.
 
-The authenticated `/v1/browser/{pane}` socket carries browser input and frames separately from workspace traffic. The host checks that the ID still belongs to a browser pane. `crates/host/src/remote.rs` defines the typed session interface. `remote/chromium.rs` operates on asynchronous byte streams, and `remote/unix.rs` owns browser discovery, private pipes and cleanup. The Unix launcher includes Linux executable paths. Linux is untested. A Windows launcher can supply equivalent streams and a process guard, or a different engine can consume the same session interface. Native Linux and Windows browser views would need their own UI plugins.
+The authenticated `/v1/browser/{pane}` socket carries browser input and frames separately from workspace traffic. The host checks that the ID still belongs to a browser pane. [`crates/core/src/browser.rs`](crates/core/src/browser.rs) defines typed browser input and output. [`remote/chromium.rs`](crates/host/src/remote/chromium.rs) operates on asynchronous byte streams. The Unix and Windows launchers own process discovery, private pipes and cleanup. The Linux and Windows desktop plugin uses an in-process channel. No listener or web client is required for a native browser card.
 
-The `panes` example uses a temporary profile and keyboard input to render a sample directory and SVG. Run `cargo run --example panes -- /absolute/path/to/output` on macOS to capture `preview.png`.
+The `panes` example uses a temporary profile. Run `cargo run --example panes -- /absolute/path/to/output` for the Files and image panes, or `cargo run --features portable --example panes -- /absolute/path/to/output --browser` to capture a loopback sample page beside an SVG.
 
 The integration suite uses Python 3 for a local ACP fixture, Git with a disposable bare remote, real PTYs and an ephemeral loopback socket. It does not need a provider account. Select packages explicitly when formatting so Cargo leaves the sibling checkout alone.
 

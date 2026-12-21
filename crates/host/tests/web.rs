@@ -75,6 +75,7 @@ async fn private_web_client_shares_a_live_session_and_can_be_revoked() {
 
         for (path, mime) in [
             ("/browser.js", "text/javascript"),
+            ("/mobile.js", "text/javascript"),
             ("/pair.js", "text/javascript"),
             ("/browser.css", "text/css"),
         ] {
@@ -105,7 +106,7 @@ async fn private_web_client_shares_a_live_session_and_can_be_revoked() {
             sleep(Duration::from_millis(10)).await;
         };
         shell
-            .send(ShellRequest::Input(b"printf 'REPLAY%s' OK\r".to_vec()))
+            .send(ShellRequest::Input(if cfg!(windows){b"echo REPLAY^OK\r".to_vec()}else{b"printf 'REPLAY%s' OK\r".to_vec()}))
             .unwrap();
         let mut out = Vec::new();
         while !out.windows(8).any(|s| s == b"REPLAYOK") {
@@ -177,7 +178,6 @@ async fn private_web_client_shares_a_live_session_and_can_be_revoked() {
     .expect("web integration timed out");
 }
 
-#[cfg(unix)]
 #[tokio::test]
 #[ignore = "requires a local Chrome or Chromium installation"]
 async fn host_browser_streams_a_frame_and_accepts_input() {
@@ -186,7 +186,6 @@ async fn host_browser_streams_a_frame_and_accepts_input() {
         .expect("host browser timed out");
 }
 
-#[cfg(unix)]
 async fn exercise_host_browser() {
     use axum::{Router, response::Html, routing::get};
     use serde_json::json;
@@ -232,6 +231,30 @@ async fn exercise_host_browser() {
               oninput="location.hash=this.value"><script>onload=()=>location.hash="ready"</script>"#))
         }));
     let server = tokio::spawn(axum::serve(listener, page).into_future());
+    // Native Linux and Windows use the same host directly, without loopback
+    // authentication or a renderer in the UI process.
+    {
+        use cormac_core::browser::{Action, Output};
+        let mut channel = local.desktop_browser().unwrap();
+        channel.send(Action::Resize {
+            width: 640,
+            height: 480,
+            scale: 2,
+        });
+        channel.send(Action::Navigate { url: url.clone() });
+        let (mut ready, mut frame) = (false, false);
+        while !(ready && frame) {
+            match channel.poll() {
+                Some(Output::Frame(bytes)) => frame = bytes.starts_with(&[0xff, 0xd8]),
+                Some(Output::Page { url: current, .. }) => {
+                    ready = current == format!("{url}#ready")
+                }
+                Some(Output::Error(e)) => panic!("desktop browser failed: {e}"),
+                None => sleep(Duration::from_millis(10)).await,
+            }
+        }
+    }
+    eprintln!("Desktop Chromium returned a frame and navigation state");
     let mut ws = connect_async(req).await.unwrap().0;
     ws.send(Message::Text(key.into())).await.unwrap();
     for action in [
@@ -257,6 +280,7 @@ async fn exercise_host_browser() {
             _ => panic!("browser disconnected"),
         }
     }
+    eprintln!("WebSocket Chromium returned a frame and navigation state");
     for event in ["down", "up"] {
         let action = json!({
             "type":"pointer", "event":event, "x":55, "y":32, "button":"left",
@@ -280,6 +304,7 @@ async fn exercise_host_browser() {
             }
         }
     }
+    eprintln!("Chromium accepted pointer and keyboard input");
     local.stop();
     while let Some(Ok(msg)) = ws.next().await {
         if msg.is_close() {

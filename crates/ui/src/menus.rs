@@ -5,7 +5,7 @@ use Overlay::*;
 pub type Menu = Vec<(String, String, Action)>;
 pub(super) fn catalog(v: &View) -> Vec<(&'static str, &'static str, Action)> {
     let id = v.pane;
-    vec![
+    let mut items = vec![
         ("New project", "⌥⌘N", NewProject),
         ("Open recent folder", "⌘R", Show(Recent)),
         ("Command palette", "⌘K", Show(Palette)),
@@ -26,7 +26,6 @@ pub(super) fn catalog(v: &View) -> Vec<(&'static str, &'static str, Action)> {
         ),
         #[cfg(not(target_arch = "wasm32"))]
         ("Open image or PDF…", "⌘O", PickImage),
-        #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
         (
             "Web browser",
             "⌘T",
@@ -68,17 +67,60 @@ pub(super) fn catalog(v: &View) -> Vec<(&'static str, &'static str, Action)> {
         ),
         ("Settings", "⌘,", Show(Settings)),
         ("Shortcuts", "⌘?", Show(Help)),
-        #[cfg(target_os = "macos")]
+        #[cfg(not(target_arch = "wasm32"))]
         ("Remote Devices", "", Show(RemoteDevices)),
-        #[cfg(target_os = "macos")]
-        ("Open Web Client", "", Web(macos::WebAction::Open)),
-        #[cfg(target_os = "macos")]
-        ("Copy Web Link", "", Web(macos::WebAction::Copy)),
-        #[cfg(target_os = "macos")]
-        ("Stop Web Access", "", Web(macos::WebAction::Stop)),
+        #[cfg(not(target_arch = "wasm32"))]
+        ("Open Web Client", "", Web(access::WebAction::Open)),
+        #[cfg(not(target_arch = "wasm32"))]
+        ("Copy Web Link", "", Web(access::WebAction::Copy)),
+        #[cfg(not(target_arch = "wasm32"))]
+        ("Stop Web Access", "", Web(access::WebAction::Stop)),
         #[cfg(not(target_arch = "wasm32"))]
         ("Quit Cormac", "⌘Q", Quit),
-    ]
+    ];
+    if cfg!(any(windows, target_os = "linux")) {
+        // Preserve plain Ctrl sequences for the shell. Keep profile
+        // overrides portable by retaining the common internal chord notation.
+        for (name, chord, _) in &mut items {
+            *chord = match *name {
+                "New project" => "⌃⇧⌥N",
+                "Open recent folder" => "⌃⇧R",
+                "Command palette" => "⌃⇧K",
+                "New card" => "⌃⇧N",
+                "Append card" => "⌃⇧E",
+                "New agent" => "⌃⇧J",
+                "File browser" => "⌃⇧B",
+                "Image preview" => "⌃⇧I",
+                "Open image or PDF…" => "⌃⇧O",
+                "Web browser" => "⌃⇧T",
+                "Previous card" => "⌃⇧[",
+                "Next card" => "⌃⇧]",
+                "Previous project" => "⌃⇧⌥[",
+                "Next project" => "⌃⇧⌥]",
+                "Move card left" => "⌃⇧←",
+                "Move card right" => "⌃⇧→",
+                "Maximize card" => "⌃⇧Space",
+                "Split top / bottom" => "⌃⇧D",
+                "Split side by side" => "⌃⇧⌥D",
+                "Next pane" => "⌃⇧↓",
+                "Previous pane" => "⌃⇧↑",
+                "Minimap" => "⌃⇧.",
+                "All projects" => "⌃⇧M",
+                "Quick Terminal" => "⌃⇧`",
+                "Find project files" => "⌃⇧P",
+                "Search sessions" => "⌃⇧F",
+                "Agent Control Center" => "⌃⇧A",
+                "Close pane" => "⌃⇧W",
+                "Close card" => "⌃⇧⌥W",
+                "Close project" => "",
+                "Settings" => "⌃⇧,",
+                "Shortcuts" => "⌃?",
+                "Quit Cormac" => "⌃⇧Q",
+                _ => *chord,
+            };
+        }
+    }
+    items
 }
 
 pub fn commands(v: &View) -> Menu {
@@ -89,7 +131,7 @@ pub fn commands(v: &View) -> Menu {
         .map(|(name, default, action)| {
             (
                 name.into(),
-                preferences::binding(v, name, default).into(),
+                preferences::display(preferences::binding(v, name, default)),
                 action,
             )
         })
@@ -158,7 +200,6 @@ pub fn rows(v: &View) -> Menu {
             for (slot, (name, content)) in (settings.profiles.len() + 2..).zip([
                 ("File browser", PaneContent::Files(String::new())),
                 ("Image or PDF preview", PaneContent::Image(String::new())),
-                #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
                 ("Web browser", PaneContent::Browser(String::new())),
             ]) {
                 add(
@@ -223,7 +264,7 @@ pub fn rows(v: &View) -> Menu {
                 if let Some(paths) = v.attachments.get(id) {
                     for (n, file) in paths.iter().enumerate() {
                         add(
-                            file.rsplit('/').next().unwrap_or(file),
+                            file.rsplit(['/', '\\']).next().unwrap_or(file),
                             "Remove",
                             Detach(*id, n),
                         );
@@ -376,7 +417,7 @@ pub fn rows(v: &View) -> Menu {
                 add("Next page", "", Page(1))
             }
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(not(target_arch = "wasm32"))]
         Some(MacPath(PathUse::ClientUrl)) => add("Save trusted client URL", "Return", Commit),
         Some(MacPath(purpose)) => add(
             if matches!(purpose, PathUse::Attachment(_)) {
@@ -400,16 +441,22 @@ pub fn heading(v: &View, o: &Overlay) -> String {
         Help => "Keyboard shortcuts",
         Picker(_) => "New card",
         Settings => "Settings",
-        #[cfg(target_os = "macos")]
+        #[cfg(not(target_arch = "wasm32"))]
         RemoteDevices => "Remote Devices",
-        #[cfg(target_os = "macos")]
+        #[cfg(not(target_arch = "wasm32"))]
         MacPath(PathUse::ClientUrl) => "Trusted HTTPS client directory",
         Profile => "ACP executable and arguments",
         Overlay::Project => "Project",
         RenameProject => "Project name",
-        MacPath(PathUse::Project) => "Open folder on Mac",
-        MacPath(PathUse::Image(_)) => "Preview image on Mac",
-        MacPath(PathUse::Attachment(_)) => "Attach file from Mac",
+        #[cfg(any(
+            windows,
+            target_os = "linux",
+            all(target_os = "macos", feature = "portable")
+        ))]
+        MacPath(PathUse::Address(_)) => "Address or search",
+        MacPath(PathUse::Project) => "Open folder on host",
+        MacPath(PathUse::Image(_)) => "Preview image on host",
+        MacPath(PathUse::Attachment(_)) => "Attach file from host",
         Agents(s) => return agents::heading(v, s),
         Center => "Agent Control Center",
         Options(_) => "Agent controls",
@@ -475,6 +522,18 @@ impl View {
         let mut remember = false;
         self.dirty = true;
         match action {
+            #[cfg(any(
+                windows,
+                target_os = "linux",
+                all(target_os = "macos", feature = "portable")
+            ))]
+            Browse(id, motion) => {
+                if motion == vim::Motion::Open {
+                    self.open(MacPath(PathUse::Address(id)));
+                    return;
+                }
+                self.browser_motion = Some((id, motion));
+            }
             Manage(task) => {
                 agents::act(self, port, task);
                 return;
@@ -539,7 +598,7 @@ impl View {
                 e @ (Edit::CloseCard(_) | Edit::ClosePane(_) | Edit::CloseProject(_)),
             )) if self.state.workspace.settings.preferences.skip_confirm => self.edit(port, e),
             Ignore | Resize(..) | Divide(..) | SelectText(..) => return,
-            #[cfg(target_os = "macos")]
+            #[cfg(not(target_arch = "wasm32"))]
             Device(action) => {
                 self.toast.clear();
                 if let Some(access) = port.0.web_access()
@@ -549,21 +608,21 @@ impl View {
                 }
                 return;
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(not(target_arch = "wasm32"))]
             DevicePage(n) => {
                 self.skip = self.skip.saturating_add_signed(n as isize);
                 return;
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(not(target_arch = "wasm32"))]
             CopyInvite => {
                 if let Some(invite) = port.0.web_access().and_then(|a| a.devices().invite) {
                     input::copy(invite);
                 }
                 return;
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(not(target_arch = "wasm32"))]
             Web(action) => {
-                if let Err(error) = macos::web_access(port, action) {
+                if let Err(error) = access::web_access(port, action) {
                     self.error(error);
                 }
             }
@@ -659,7 +718,7 @@ impl View {
             }
             Commit => {
                 if let Some(MacPath(purpose)) = self.overlay {
-                    #[cfg(target_os = "macos")]
+                    #[cfg(not(target_arch = "wasm32"))]
                     if matches!(purpose, PathUse::ClientUrl) {
                         if let Some(access) = port.0.web_access() {
                             match access.device_action(cormac_core::DeviceAction::SetUrl(
@@ -671,14 +730,38 @@ impl View {
                         }
                         return;
                     }
+                    #[cfg(any(
+                        windows,
+                        target_os = "linux",
+                        all(target_os = "macos", feature = "portable")
+                    ))]
+                    if let PathUse::Address(id) = purpose {
+                        match cormac_core::browser_address(&self.input) {
+                            Ok(url) if cormac_core::web_address(url.as_str()).is_some() => {
+                                self.request(
+                                    port,
+                                    Command::Navigate(id, PaneContent::Browser(url.into())),
+                                );
+                                self.close()
+                            }
+                            _ => self.error("Enter an HTTP or HTTPS address or a search.".into()),
+                        }
+                        return;
+                    }
                     let path = self.input.clone();
-                    if !path.starts_with('/') || path.contains('\0') {
-                        self.error("Enter the full path on your Mac, starting with /".into());
+                    if !cormac_core::absolute_location(&path) {
+                        self.error("Enter the full path on the host".into());
                         return;
                     }
                     match purpose {
-                        #[cfg(target_os = "macos")]
+                        #[cfg(not(target_arch = "wasm32"))]
                         PathUse::ClientUrl => unreachable!(),
+                        #[cfg(any(
+                            windows,
+                            target_os = "linux",
+                            all(target_os = "macos", feature = "portable")
+                        ))]
+                        PathUse::Address(_) => unreachable!(),
                         PathUse::Project => self.edit(port, Edit::Project(path)),
                         PathUse::Attachment(id) => self.attach(id, path),
                         PathUse::Image(end) => {

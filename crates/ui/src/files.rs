@@ -39,7 +39,7 @@ enum Target {
     Open,
     Copy,
     Preview,
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_arch = "wasm32"))]
     Reveal,
     Scroll(f32),
 }
@@ -306,7 +306,7 @@ impl Browser {
         let page = (self.body_height() / ROW).floor().max(1.) as isize;
         if cmd {
             return match e.key_code {
-                #[cfg(target_os = "macos")]
+                #[cfg(not(target_arch = "wasm32"))]
                 KeyR if shift => Some(Target::Reveal),
                 KeyR => Some(Target::Reload),
                 ArrowUp => Some(Target::Up),
@@ -406,6 +406,8 @@ impl Browser {
             }
             Target::Scroll(offset) => self.dragging = Some(offset),
             Target::Copy => input::copy(self.paths().join("\n")),
+            #[cfg(any(windows, target_os = "linux"))]
+            Target::Reveal => return Some(target),
             #[cfg(target_os = "macos")]
             Target::Reveal => {
                 use objc2_app_kit::NSWorkspace;
@@ -444,6 +446,13 @@ impl Browser {
 
     fn dispatch(&mut self, id: Id, action: Target, v: &mut View, port: &mut Port) {
         let path = match action {
+            #[cfg(any(windows, target_os = "linux"))]
+            Target::Reveal => {
+                if let Err(e) = open::that(&self.path) {
+                    v.error(format!("Cannot open folder: {e}"))
+                }
+                return;
+            }
             Target::Folder(path) => path,
             Target::Preview => {
                 if let Some(entry) = self.selected_entry() {
@@ -503,9 +512,11 @@ fn interact(
         wheel.clear();
         return;
     }
-    let pointer = w.cursor_position();
+    let pointer = v.touch_position.or_else(|| w.cursor_position());
     let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-    let cmd = keys.any_pressed([KeyCode::SuperLeft, KeyCode::SuperRight]);
+    let cmd = keys.any_pressed([KeyCode::SuperLeft, KeyCode::SuperRight])
+        || cfg!(any(windows, target_os = "linux"))
+            && keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
     let events = wheel.read().collect::<Vec<_>>();
     let mut panes = std::mem::take(&mut v.files.0);
     for (&id, b) in &mut panes {
@@ -557,7 +568,12 @@ fn interact(
         }
         if id == v.active() && !vim::active(&v) {
             for (event, mods) in design::keyboard::key_presses(typed.read(), &keys) {
-                if let Some(a) = b.key(event, mods.command(), mods.control(), mods.shift()) {
+                if let Some(a) = b.key(
+                    event,
+                    mods.command() || cfg!(any(windows, target_os = "linux")) && mods.control(),
+                    mods.control(),
+                    mods.shift(),
+                ) {
                     target = Some(a)
                 }
             }

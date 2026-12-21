@@ -14,7 +14,7 @@ pub(crate) fn row_at(v: &View, pointer_y: f32) -> Option<usize> {
 
 pub(super) fn draw(c: &mut Canvas, v: &View) {
     let section = v.preferences.section;
-    let width = (v.size.x - 48.).min(780.);
+    let width = (v.size.x - if v.compact() { 12. } else { 48. }).min(780.);
     let count = capacity(v.size.y);
     let height = count as f32 * 44. + 156.;
     let x = (v.size.x - width) / 2.;
@@ -42,7 +42,12 @@ pub(super) fn draw(c: &mut Canvas, v: &View) {
     c.z = 11;
     for (i, name) in preferences::SECTIONS.iter().enumerate() {
         let r = rect(x + 23. + tabs * i as f32, y + 59., tabs - 6., 30.);
-        c.button(r, name, Preference(Section(i)), i == section);
+        let title = if width < 510. {
+            ["Main", "Style", "Term", "Keys", "ACP"][i]
+        } else {
+            name
+        };
+        c.button(r, title, Preference(Section(i)), i == section);
     }
     let rows = preferences::rows(v);
     let start = v.skip.min(rows.len().saturating_sub(count));

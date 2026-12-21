@@ -1,6 +1,15 @@
 //! Shared hyperUI workspace. The host owns shells, agents, file listings and image decoding.
+#[cfg(not(target_arch = "wasm32"))]
+mod access;
 mod agents;
-#[cfg(target_os = "macos")]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    all(target_os = "macos", feature = "portable")
+))]
+#[path = "browser/desktop.rs"]
+mod browser;
+#[cfg(all(target_os = "macos", not(feature = "portable")))]
 mod browser;
 #[cfg(target_arch = "wasm32")]
 #[path = "browser/web.rs"]
@@ -13,6 +22,8 @@ mod input;
 #[cfg(target_os = "macos")]
 mod macos;
 mod menus;
+#[cfg(target_arch = "wasm32")]
+mod mobile;
 mod preferences;
 mod vim;
 
@@ -49,11 +60,17 @@ struct View {
     preferences: preferences::State,
     manager: agents::Manager,
     vim: vim::State,
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_arch = "wasm32"))]
     web_enabled: bool,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(
+        windows,
+        target_os = "linux",
+        all(target_os = "macos", feature = "portable")
+    ))]
+    browser_motion: Option<(Id, vim::Motion)>,
+    #[cfg(not(target_arch = "wasm32"))]
     devices: cormac_core::Devices,
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_arch = "wasm32"))]
     qr: Option<Handle<Image>>,
     project: Id,
     pane: Id,
@@ -61,6 +78,12 @@ struct View {
     max: bool,
     scroll: HashMap<Id, f32>,
     size: Vec2,
+    touch: bool,
+    touch_position: Option<Vec2>,
+    typing: bool,
+    input_rect: Option<Rect>,
+    #[cfg(target_arch = "wasm32")]
+    swipe: i32,
     dirty: bool,
     reveal: bool,
     focus: bool,
@@ -106,7 +129,7 @@ enum Overlay {
     Help,
     Picker(bool),
     Settings,
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_arch = "wasm32"))]
     RemoteDevices,
     Profile,
     Project,
@@ -127,8 +150,14 @@ enum PathUse {
     Project,
     Image(bool),
     Attachment(Id),
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_arch = "wasm32"))]
     ClientUrl,
+    #[cfg(any(
+        windows,
+        target_os = "linux",
+        all(target_os = "macos", feature = "portable")
+    ))]
+    Address(Id),
 }
 #[derive(Clone, Debug)]
 enum Action {
@@ -141,14 +170,20 @@ enum Action {
     DragTab(Id, Vec2, Option<Id>),
     QuickHeight,
     ToggleVim,
+    #[cfg(any(
+        windows,
+        target_os = "linux",
+        all(target_os = "macos", feature = "portable")
+    ))]
+    Browse(Id, vim::Motion),
     NewAgent,
-    #[cfg(target_os = "macos")]
-    Web(macos::WebAction),
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_arch = "wasm32"))]
+    Web(access::WebAction),
+    #[cfg(not(target_arch = "wasm32"))]
     Device(cormac_core::DeviceAction),
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_arch = "wasm32"))]
     CopyInvite,
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_arch = "wasm32"))]
     DevicePage(i32),
     OpenPane(bool, PaneContent),
     #[cfg(not(target_arch = "wasm32"))]
@@ -185,6 +220,12 @@ struct Panel(Id);
 #[derive(Component)]
 struct Chrome;
 impl View {
+    fn compact(&self) -> bool {
+        self.touch || (cfg!(target_arch = "wasm32") && self.size.x < 700.)
+    }
+    fn single_pane(&self) -> bool {
+        self.size.x < 700. || self.size.y < 460.
+    }
     fn current(&self) -> Option<&Project> {
         self.state.workspace.project(self.project)
     }
@@ -277,7 +318,7 @@ impl View {
             self.last_search = 0;
         }
         self.toast.clear();
-        #[cfg(target_os = "macos")]
+        #[cfg(not(target_arch = "wasm32"))]
         if matches!(m, Overlay::MacPath(PathUse::ClientUrl)) {
             self.input = self.devices.client_url.clone();
         }
@@ -322,6 +363,12 @@ pub fn workspace_app(client: impl Client<Shell = NetworkShell>) -> App {
     window.resize_constraints.min_width = 560.;
     window.resize_constraints.min_height = 400.;
     let mut app = App::new();
+    #[cfg(target_arch = "wasm32")]
+    {
+        window.resize_constraints.min_width = 280.;
+        window.resize_constraints.min_height = 160.;
+        app.add_plugins(mobile::Plugin);
+    }
     app.insert_resource(Port(Box::new(client)))
         .init_resource::<View>()
         .insert_resource(WinitSettings {
@@ -365,16 +412,14 @@ pub fn workspace_app(client: impl Client<Shell = NetworkShell>) -> App {
         .add_systems(Update, (prompts, copy_message, close_window))
         .add_systems(Last, shutdown);
     #[cfg(target_os = "macos")]
+    app.add_systems(PreUpdate, macos::menu.before(receive));
+    #[cfg(not(target_arch = "wasm32"))]
     app.add_systems(
         PreUpdate,
-        (
-            macos::menu.before(receive),
-            draw::devices::sync
-                .after(input::pointer)
-                .before(draw::layout),
-        ),
+        (draw::devices::sync
+            .after(input::pointer)
+            .before(draw::layout),),
     );
-    #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
     app.add_plugins(browser::BrowserPlugin);
     files::install(&mut app);
     app
@@ -414,7 +459,7 @@ fn receive(
     time: Res<Time>,
 ) {
     let v = &mut *view;
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_arch = "wasm32"))]
     {
         let enabled = port.0.web_access().is_some_and(|access| access.running());
         if v.web_enabled != enabled {
@@ -685,10 +730,14 @@ fn focus(
     parents: Query<&ChildOf>,
     window: Single<&Window>,
 ) {
-    if !window.focused {
+    if !window.focused && !view.typing {
         view.focus = true;
     }
-    if view.overlay.is_some() || !window.focused || view.restore || vim::active(&view) {
+    if view.overlay.is_some()
+        || (!window.focused && !view.typing)
+        || view.restore
+        || vim::active(&view)
+    {
         term.0 = None;
         focus.clear();
         view.restore = false;

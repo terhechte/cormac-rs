@@ -17,7 +17,7 @@ function transport() {
     });
 }
 
-// Device keys belong to this origin and this Mac. Never store invitation or
+// Device keys belong to this origin and this host. Never store invitation or
 // loopback credentials. The origin serving these scripts must be trusted.
 async function devices(mode, operation) {
     const db = await new Promise((resolve, reject) => {
@@ -153,7 +153,7 @@ class Stream {
             if (typeof answer === "string" && answer.startsWith("pending:")) {
                 clearTimeout(this.timer);
                 this.timer = setTimeout(() => this.close(1008), 181000);
-                remote.status("Compare this code and approve on your Mac", answer.slice(8));
+                remote.status("Compare this code and approve on the host", answer.slice(8));
                 answer = await reader.read();
             }
             if (this.readyState === WebSocket.CLOSED) return;

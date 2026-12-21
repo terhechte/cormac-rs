@@ -29,8 +29,12 @@ impl View {
                 self.error("macOS could not open this file.".into())
             }
         }
-        #[cfg(not(target_os = "macos"))]
-        self.error("Opening files externally requires the Mac app.".into());
+        #[cfg(any(windows, target_os = "linux"))]
+        if let Err(e) = open::that(&path) {
+            self.error(format!("Could not open file: {e}"));
+        }
+        #[cfg(target_arch = "wasm32")]
+        self.error("Open this file in the native app.".into());
     }
     // Space browses a folder without accumulating one card per image. Return
     // always opens a separate card so two images can be compared side by side.
@@ -98,7 +102,7 @@ fn document(path: &str, is_image: bool) -> Option<PaneContent> {
     if is_image {
         return Some(PaneContent::Image(path.to_owned()));
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", not(feature = "portable")))]
     if path
         .rsplit_once('.')
         .is_some_and(|(_, ext)| matches!(ext.to_ascii_lowercase().as_str(), "html" | "htm"))

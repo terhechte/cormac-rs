@@ -1,5 +1,6 @@
-// The link is a capability to control this Mac. Keep the key in this closure
+// The link is a capability to control this host. Keep the key in this closure
 // for reconnects, never in cookies, persistent storage, HTTP paths or logs.
+import { mobile } from "./mobile.js";
 import { browsers } from "./browser.js";
 import { paired, forget, scanCode, stopCamera, Remote, initialize } from "./pair.js";
 
@@ -41,6 +42,7 @@ function reset() {
     queued = 0;
     old?.close();
     panes.disconnect();
+    touch.clearTouch();
 }
 
 function fail(message) {
@@ -67,7 +69,9 @@ function openSocket(pane) {
     return socket;
 }
 const panes = browsers(workspace, id => active ? openSocket(id) : null);
+const touch = mobile(canvas, workspace);
 globalThis.Cormac = {
+    ...touch,
     ...panes.api,
     epoch: () => active,
     take() {
@@ -91,7 +95,7 @@ globalThis.Cormac = {
 
 function connect() {
     reset();
-    show("Connecting to your Mac…");
+    show("Connecting to the host…");
     const ws = openSocket();
     socket = ws;
     ws.binaryType = "arraybuffer";
@@ -112,15 +116,15 @@ function connect() {
             key = "";
             if (remote) {
                 remote = null;
-                show("Access was declined, revoked or expired. Pair again on your Mac.", false, false);
+                show("Access was declined, revoked or expired. Pair again on the host.", false, false);
                 cancel.textContent = "Back to devices";
                 cancel.hidden = false;
             } else {
-                login("This link has expired. Copy a new web link from Cormac on your Mac.");
+                login("This link has expired. Copy a new web link from Cormac on the host.");
             }
             return;
         }
-        show("Connection lost. Reconnecting to your Mac…");
+        show("Connection lost. Reconnecting to the host…");
         retry = setTimeout(connect, delay);
         delay = Math.min(delay * 2, 8000);
     };
@@ -161,7 +165,7 @@ function useRemote(device, ticket) {
 }
 
 async function login(message) {
-    show(message || "Open Remote Devices on your Mac to pair, or paste a private link.", true);
+    show(message || "Open Remote Devices on the host to pair, or paste a private link.", true);
     field.placeholder = "Pairing code or private link";
     field.type = "password";
     field.maxLength = 1024;
@@ -181,7 +185,7 @@ async function login(message) {
         remove.textContent = "Forget";
         remove.className = "secondary";
         remove.onclick = async () => {
-            if (!confirm("Forget this Mac on this browser? You will need to pair again.")) return;
+            if (!confirm("Forget this host on this browser? You will need to pair again.")) return;
             await forget(device.host);
             row.remove();
         };
@@ -197,7 +201,7 @@ function route(value) {
     const match = /^pair=([a-f0-9]{64})\.([\w-]{32})$/.exec(input);
     if (match) {
         invitation = {host:match[1], ticket:match[2]};
-        show("Name this device, then compare the code on your Mac. Pair only with a Mac you trust.", true);
+        show("Name this device, then compare the code on the host. Pair only with a host you trust.", true);
         cancel.hidden = false;
         field.type = "text";
         field.maxLength = 40;
@@ -208,7 +212,7 @@ function route(value) {
     } else if (/^[\w-]{43}$/.test(input) && location.hostname === "127.0.0.1") {
         key = input;
         start();
-    } else login(input ? "Use a valid pairing link from your Mac." : undefined);
+    } else login(input ? "Use a valid pairing link from the host." : undefined);
 }
 
 form.onsubmit = async event => {
@@ -229,12 +233,12 @@ form.onsubmit = async event => {
     useRemote({host, name:text, seed}, ticket);
 };
 scan.onclick = async () => {
-    show("Point the camera at the QR code on your Mac.", false, false);
+    show("Point the camera at the QR code on the host.", false, false);
     cancel.hidden = false;
     try { await scanCode(route); }
     catch {
         stopCamera();
-        login("Camera unavailable. Paste the invitation from your Mac instead.");
+        login("Camera unavailable. Paste the invitation from the host instead.");
     }
 };
 cancel.onclick = () => {

@@ -163,8 +163,21 @@ pub fn key(v: &mut View, port: &mut Port, k: KeyCode, shift: bool) {
             if motion == Open {
                 toggle(v);
             }
-            #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
+            #[cfg(any(
+                target_arch = "wasm32",
+                all(target_os = "macos", not(feature = "portable"))
+            ))]
             browser::navigate(id, motion, n);
+            #[cfg(any(
+                windows,
+                target_os = "linux",
+                all(target_os = "macos", feature = "portable")
+            ))]
+            if motion == Open {
+                v.open(Overlay::MacPath(PathUse::Address(id)));
+            } else {
+                v.browser_motion = Some((id, motion));
+            }
         }
         None if motion == Open => toggle(v),
         None => v.vim.scroll = Some((id, motion, n)),

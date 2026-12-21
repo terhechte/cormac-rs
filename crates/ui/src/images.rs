@@ -337,6 +337,7 @@ impl PreviewPane {
     fn interact(
         &mut self,
         input: &Input,
+        touch: Option<Vec2>,
         active: bool,
         scroll: Vec2,
         pinch: f32,
@@ -347,9 +348,8 @@ impl PreviewPane {
             .then(|| input.shortcut())
             .flatten()
             .filter(|a| self.data.is_some() || (*a == Control::Retry && self.failure.is_some()));
-        let cursor = input
-            .window
-            .cursor_position()
+        let cursor = touch
+            .or_else(|| input.window.cursor_position())
             .map(|pos| pos - self.bounds.min);
         let button = MouseButton::Left;
         if !input.buttons.pressed(button) {
@@ -487,7 +487,9 @@ pub(super) fn update(
         pane.last_seen = now;
         pane.upload(&mut assets);
         if enabled {
-            if let Some(path) = pane.interact(&input, v.active() == id, scroll, pinch) {
+            if let Some(path) =
+                pane.interact(&input, v.touch_position, v.active() == id, scroll, pinch)
+            {
                 v.request(&mut port, Command::Navigate(id, PaneContent::Image(path)));
             }
         } else {

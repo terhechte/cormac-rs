@@ -509,7 +509,7 @@ impl Paint<'_, '_, '_> {
             ));
             end -= 68.;
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(not(target_arch = "wasm32"))]
         {
             let area = rect(end - 23., y + 4., 23., 22.);
             let button = self.layer(area, Tok::Transparent, 4.);
@@ -517,7 +517,11 @@ impl Paint<'_, '_, '_> {
                 button,
                 area,
                 Target::Reveal,
-                "Reveal in Finder|⇧⌘R",
+                if cfg!(target_os = "macos") {
+                    "Reveal in Finder|⇧⌘R"
+                } else {
+                    "Open folder in file manager|Ctrl+Shift+R"
+                },
                 Tok::FieldHover,
             );
             self.commands.entity(button).with_children(|c| {

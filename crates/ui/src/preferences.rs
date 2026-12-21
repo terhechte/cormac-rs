@@ -74,6 +74,17 @@ fn customizable(name: &str) -> bool {
     )
 }
 
+pub fn display(key: &str) -> String {
+    if cfg!(any(windows, target_os = "linux")) {
+        key.replace('⌃', "Ctrl+")
+            .replace('⇧', "Shift+")
+            .replace('⌥', "Alt+")
+            .replace('⌘', "Super+")
+    } else {
+        key.to_string()
+    }
+}
+
 pub fn binding<'a>(v: &'a View, name: &str, default: &'a str) -> &'a str {
     if !customizable(name) {
         return default;
@@ -201,10 +212,18 @@ pub fn rows(v: &View) -> menus::Menu {
             add("Vim keys on non-terminal cards", enabled(p.vim), Vim);
             rows.push((
                 "Recent folders".into(),
-                binding(v, "Open recent folder", "⌘R").into(),
+                display(binding(
+                    v,
+                    "Open recent folder",
+                    if cfg!(any(windows, target_os = "linux")) {
+                        "⌃⇧R"
+                    } else {
+                        "⌘R"
+                    },
+                )),
                 Action::Show(Overlay::Recent),
             ));
-            #[cfg(target_os = "macos")]
+            #[cfg(not(target_arch = "wasm32"))]
             rows.push((
                 "Remote Devices".into(),
                 "iroh".into(),
@@ -257,7 +276,11 @@ pub fn rows(v: &View) -> menus::Menu {
                     let hint = binding(v, name, default);
                     add(
                         name,
-                        if hint.is_empty() { "Record" } else { hint },
+                        &if hint.is_empty() {
+                            "Record".into()
+                        } else {
+                            display(hint)
+                        },
                         Record(name),
                     );
                 }

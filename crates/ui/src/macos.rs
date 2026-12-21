@@ -87,30 +87,3 @@ pub fn menu(
         }
     }
 }
-#[derive(Clone, Copy, Debug)]
-pub(super) enum WebAction {
-    Open,
-    Copy,
-    Stop,
-}
-
-pub(super) fn web_access(port: &mut Port, action: WebAction) -> Result<(), String> {
-    use objc2_app_kit::NSWorkspace;
-    use objc2_foundation::NSURL;
-    let access = port
-        .0
-        .web_access()
-        .ok_or("Web access requires the native host")?;
-    match action {
-        WebAction::Stop => access.stop(),
-        WebAction::Copy => input::copy(access.link()?),
-        WebAction::Open => {
-            let link = access.link()?;
-            let url = NSURL::URLWithString(&NSString::from_str(&link)).ok_or("Invalid web link")?;
-            if !NSWorkspace::sharedWorkspace().openURL(&url) {
-                return Err("Could not open the web client".into());
-            }
-        }
-    }
-    Ok(())
-}

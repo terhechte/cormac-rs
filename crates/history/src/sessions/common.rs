@@ -111,12 +111,13 @@ pub(super) fn file_uri_path(uri: &str) -> PathBuf {
         }
     }
     let path = String::from_utf8_lossy(&bytes);
+    let path: &str = path.as_ref();
     #[cfg(windows)]
     let path = path
         .strip_prefix('/')
         .filter(|value| value.as_bytes().get(1) == Some(&b':'))
-        .unwrap_or(&path);
-    PathBuf::from(path.as_ref())
+        .unwrap_or(path);
+    PathBuf::from(path)
 }
 
 fn hex(byte: u8) -> Option<u8> {

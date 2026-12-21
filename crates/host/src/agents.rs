@@ -27,6 +27,7 @@ pub fn environment(mut launch: Launch, env: &[(String, String)]) -> Launch {
             home.join("bin"),
         ]);
     }
+    #[cfg(unix)]
     paths.extend([
         "/opt/homebrew/bin".into(),
         "/usr/local/bin".into(),

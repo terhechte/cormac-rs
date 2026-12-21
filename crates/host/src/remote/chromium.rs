@@ -145,12 +145,21 @@ impl<W: AsyncWrite + Unpin, R: AsyncRead + Unpin> Renderer<W, R> {
                 self.visible = visible;
                 return self.stream().await;
             }
-            Action::Resize { width, height } => {
+            Action::Resize {
+                width,
+                height,
+                scale,
+            } => {
                 self.size = (width.clamp(120, 1920), height.clamp(64, 1440));
+                let factor = if scale >= 2 && self.size.0 <= 960 && self.size.1 <= 800 {
+                    2
+                } else {
+                    1
+                };
                 (
                     "Emulation.setDeviceMetricsOverride",
                     json!({
-                        "width":self.size.0,"height":self.size.1,"deviceScaleFactor":1,"mobile":false
+                        "width":self.size.0,"height":self.size.1,"deviceScaleFactor":factor,"mobile":false
                     }),
                 )
             }

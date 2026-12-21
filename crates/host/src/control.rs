@@ -3,6 +3,7 @@
 use super::*;
 use serde_json::{Value, json};
 use std::io::{self, Read, Write};
+#[cfg(unix)]
 use std::os::unix::{
     fs::{MetadataExt, PermissionsExt},
     net::{UnixListener, UnixStream},
@@ -10,11 +11,17 @@ use std::os::unix::{
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 mod actions;
+#[cfg(windows)]
+mod windows;
 const MAX_REQUEST: u64 = 128 * 1024;
 const MAX_RESPONSE: u64 = 8 * 1024 * 1024;
 pub(super) struct Endpoint {
     directory: tempfile::TempDir,
+    path: PathBuf,
+    #[cfg(unix)]
     listener: Option<UnixListener>,
+    #[cfg(windows)]
+    listener: Option<tokio::net::windows::named_pipe::NamedPipeServer>,
     discovery: PathBuf,
     pub focus: watch::Sender<Id>,
     pub pages: Arc<Mutex<HashMap<Id, DesktopPage>>>,
@@ -22,25 +29,32 @@ pub(super) struct Endpoint {
 
 impl Endpoint {
     pub fn bind(profile: &Path) -> io::Result<Self> {
-        // macOS socket names have a short length limit. A private random
-        // directory also keeps two profiles or two app versions independent.
-        let directory = tempfile::Builder::new()
-            .prefix("cormac-")
-            .tempdir_in("/tmp")?;
-        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))?;
-        let path = directory.path().join("control.sock");
-        let listener = UnixListener::bind(&path)?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-        listener.set_nonblocking(true)?;
-        let wrapper = directory.path().join("cormac");
-        fs::write(&wrapper, "#!/bin/sh\nexec \"$CORMAC_BIN\" --ctl \"$@\"\n")?;
-        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700))?;
-        // A login shell can put the Swift installation ahead of the session PATH.
-        fs::hard_link(&wrapper, directory.path().join("cormac-rs"))?;
+        #[cfg(unix)]
+        let (directory, path, listener) = {
+            // macOS socket names have a short length limit. A private random
+            // directory also keeps two profiles or two app versions independent.
+            let directory = tempfile::Builder::new()
+                .prefix("cormac-")
+                .tempdir_in("/tmp")?;
+            fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))?;
+            let path = directory.path().join("control.sock");
+            let listener = UnixListener::bind(&path)?;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+            listener.set_nonblocking(true)?;
+            let wrapper = directory.path().join("cormac");
+            fs::write(&wrapper, "#!/bin/sh\nexec \"$CORMAC_BIN\" --ctl \"$@\"\n")?;
+            fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700))?;
+            // A login shell can put the Swift installation ahead of the session PATH.
+            fs::hard_link(&wrapper, directory.path().join("cormac-rs"))?;
+            (directory, path, listener)
+        };
+        #[cfg(windows)]
+        let (directory, path, listener) = windows::bind()?;
         let discovery = profile.join("control.json");
         save(&discovery, &path)?;
         Ok(Self {
             directory,
+            path,
             listener: Some(listener),
             discovery,
             focus: watch::channel(0).0,
@@ -49,11 +63,13 @@ impl Endpoint {
     }
     pub fn environment(&self, id: Id) -> Vec<(String, String)> {
         let path = self.directory.path();
+        let paths = std::env::var_os("PATH").unwrap_or_default();
+        let paths = std::env::join_paths(
+            std::iter::once(path.to_owned()).chain(std::env::split_paths(&paths)),
+        )
+        .unwrap_or(paths);
         vec![
-            (
-                "CORMAC_SOCKET".into(),
-                path.join("control.sock").display().to_string(),
-            ),
+            ("CORMAC_SOCKET".into(), self.path.display().to_string()),
             (
                 "CORMAC_BIN".into(),
                 std::env::current_exe()
@@ -64,18 +80,18 @@ impl Endpoint {
             ("CORMAC_PANE_ID".into(), id.to_string()),
             (
                 "CORMAC_CTL".into(),
-                path.join("cormac-rs").display().to_string(),
+                path.join(if cfg!(windows) {
+                    "cormac-rs.cmd"
+                } else {
+                    "cormac-rs"
+                })
+                .display()
+                .to_string(),
             ),
-            (
-                "PATH".into(),
-                format!(
-                    "{}:{}",
-                    path.display(),
-                    std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into())
-                ),
-            ),
+            ("PATH".into(), paths.to_string_lossy().into_owned()),
         ]
     }
+    #[cfg(unix)]
     pub fn start(&mut self, tx: mpsc::UnboundedSender<Signal>) {
         let Some(socket) = self.listener.take() else {
             return;
@@ -86,43 +102,72 @@ impl Endpoint {
         let uid = self.directory.path().metadata().unwrap().uid();
         tokio::spawn(async move {
             let slots = Arc::new(tokio::sync::Semaphore::new(16));
-            while let Ok((mut stream, _)) = listener.accept().await {
+            while let Ok((stream, _)) = listener.accept().await {
                 if !stream.peer_cred().is_ok_and(|c| c.uid() == uid) {
                     continue;
                 }
-                let Ok(permit) = slots.clone().try_acquire_owned() else {
-                    continue;
-                };
-                let tx = tx.clone();
-                tokio::spawn(async move {
-                    let _permit = permit;
-                    let _ = tokio::time::timeout(Duration::from_secs(10), async {
-                        let mut buf = Vec::new();
-                        (&mut stream)
-                            .take(MAX_REQUEST + 1)
-                            .read_to_end(&mut buf)
-                            .await?;
-                        let result = if buf.len() as u64 > MAX_REQUEST {
-                            Err("Command exceeds 128 KiB".to_owned())
-                        } else if let Ok(args) = serde_json::from_slice::<Vec<String>>(&buf) {
-                            let (send, recv) = oneshot::channel();
-                            let _ = tx.send(Signal::Control(args, send));
-                            recv.await.unwrap_or_else(|_| Err("Host stopped".into()))
-                        } else {
-                            Err("Invalid command".into())
-                        };
-                        let mut bytes = serde_json::to_vec(&envelope(result))?;
-                        if bytes.len() as u64 > MAX_RESPONSE {
-                            bytes =
-                                serde_json::to_vec(&envelope(Err("Response too large".into())))?;
-                        }
-                        stream.write_all(&bytes).await
-                    })
-                    .await;
-                });
+                dispatch(stream, &slots, &tx);
             }
         });
     }
+    #[cfg(windows)]
+    pub fn start(&mut self, tx: mpsc::UnboundedSender<Signal>) {
+        if let Some(server) = self.listener.take() {
+            windows::listen(self.path.clone(), server, tx);
+        }
+    }
+}
+
+fn dispatch(
+    mut stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    slots: &Arc<tokio::sync::Semaphore>,
+    tx: &mpsc::UnboundedSender<Signal>,
+) {
+    let Ok(permit) = slots.clone().try_acquire_owned() else {
+        return;
+    };
+    let tx = tx.clone();
+    tokio::spawn(async move {
+        let _permit = permit;
+        let _ = tokio::time::timeout(Duration::from_secs(10), async {
+            let mut buf = Vec::new();
+            #[cfg(unix)]
+            (&mut stream)
+                .take(MAX_REQUEST + 1)
+                .read_to_end(&mut buf)
+                .await?;
+            #[cfg(windows)]
+            {
+                let len = stream.read_u32().await? as u64;
+                if len > MAX_REQUEST {
+                    return Err(io::Error::other("Command too large"));
+                }
+                buf.resize(len as usize, 0);
+                stream.read_exact(&mut buf).await?;
+            }
+            let result = if buf.len() as u64 > MAX_REQUEST {
+                Err("Command exceeds 128 KiB".to_owned())
+            } else if let Ok(args) = serde_json::from_slice::<Vec<String>>(&buf) {
+                let (send, recv) = oneshot::channel();
+                let _ = tx.send(Signal::Control(args, send));
+                recv.await.unwrap_or_else(|_| Err("Host stopped".into()))
+            } else {
+                Err("Invalid command".into())
+            };
+            let mut bytes = serde_json::to_vec(&envelope(result))?;
+            if bytes.len() as u64 > MAX_RESPONSE {
+                bytes = serde_json::to_vec(&envelope(Err("Response too large".into())))?;
+            }
+            #[cfg(windows)]
+            stream.write_u32(bytes.len() as u32).await?;
+            stream.write_all(&bytes).await?;
+            // Windows can discard buffered pipe bytes on disconnect.
+            #[cfg(windows)]
+            stream.read_u8().await?;
+            Ok::<_, io::Error>(())
+        })
+        .await;
+    });
 }
 impl Drop for Endpoint {
     fn drop(&mut self) {
@@ -165,17 +210,23 @@ pub fn invoke_at(profile: &Path, socket: Option<PathBuf>, mut args: Vec<String>)
             Some(path) => path,
             None => serde_json::from_slice(&fs::read(profile.join("control.json"))?)?,
         };
-        let mut stream = UnixStream::connect(path)?;
-        stream.set_read_timeout(Some(Duration::from_secs(12)))?;
-        stream.set_write_timeout(Some(Duration::from_secs(5)))?;
         let request = serde_json::to_vec(&args)?;
         if request.len() as u64 > MAX_REQUEST {
             return Err(io::Error::other("Command exceeds 128 KiB"));
         }
-        stream.write_all(&request)?;
-        stream.shutdown(std::net::Shutdown::Write)?;
-        let mut bytes = Vec::new();
-        stream.take(MAX_RESPONSE + 1).read_to_end(&mut bytes)?;
+        #[cfg(windows)]
+        let bytes = windows::invoke(&path, &request)?;
+        #[cfg(unix)]
+        let bytes = {
+            let mut stream = UnixStream::connect(path)?;
+            stream.set_read_timeout(Some(Duration::from_secs(12)))?;
+            stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+            stream.write_all(&request)?;
+            stream.shutdown(std::net::Shutdown::Write)?;
+            let mut bytes = Vec::new();
+            stream.take(MAX_RESPONSE + 1).read_to_end(&mut bytes)?;
+            bytes
+        };
         Ok(serde_json::from_slice(&bytes)?)
     };
     run().unwrap_or_else(|e| envelope(Err(format!("Cannot contact Cormac for this profile: {e}"))))

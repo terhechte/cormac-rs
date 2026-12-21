@@ -542,6 +542,7 @@ async fn channel(
 mod tests {
     use super::*;
     use iroh::{EndpointAddr, endpoint::SendStream};
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     fn access(dir: &Path) -> Access {
@@ -570,6 +571,7 @@ mod tests {
     fn one_use_expiry_and_stale_approval() {
         let dir = tempfile::tempdir().unwrap();
         let mut a = access(dir.path());
+        #[cfg(unix)]
         assert_eq!(
             fs::metadata(&a.path).unwrap().permissions().mode() & 0o077,
             0

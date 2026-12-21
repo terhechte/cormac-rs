@@ -241,6 +241,7 @@ mod tests {
         );
         assert!(restored.launch("@registry/missing").is_err());
     }
+    #[cfg(unix)]
     #[tokio::test]
     async fn install_checks_the_pinned_package_before_registration() {
         // Keep the mock package manager isolated from the rest of the test suite.

@@ -18,6 +18,9 @@ name = "Cormac"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+portable = ["cormac-ui/portable", "cormac-host/portable"]
+
 [dependencies]
 cormac-ui.workspace = true
 cormac-host = { path = "crates/host" }

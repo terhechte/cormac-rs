@@ -30,6 +30,7 @@ pub use web::WebServer;
 type Shells = Arc<Mutex<HashMap<Id, NetworkShell>>>;
 type Saved = Arc<Mutex<BTreeMap<Id, String>>>;
 enum Signal {
+    Browser(remote::Session),
     Control(
         Vec<String>,
         oneshot::Sender<Result<serde_json::Value, String>>,
@@ -64,6 +65,9 @@ pub struct Local {
 }
 impl Client for Local {
     type Shell = NetworkShell;
+    fn desktop_browser(&mut self) -> Option<Box<dyn cormac_core::browser::Channel>> {
+        Some(remote::desktop(&self.service))
+    }
     fn desktop_focus(&mut self) -> Option<Id> {
         self.focus
             .has_changed()
@@ -146,18 +150,11 @@ impl Drop for Host {
 }
 fn save(path: &Path, value: &impl serde::Serialize) -> std::io::Result<()> {
     use std::io::Write;
-    let tmp = path.with_extension("tmp");
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut f = fs::OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .mode(0o600)
-        .open(&tmp)?;
+    let mut f = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
     serde_json::to_writer(&mut f, value)?;
     f.flush()?;
-    f.sync_all()?;
-    fs::rename(tmp, path)
+    f.as_file().sync_all()?;
+    f.persist(path).map(|_| ()).map_err(|e| e.error)
 }
 fn load_workspace(path: &Path, root: &Path) -> Result<Workspace, String> {
     match fs::read(path) {
@@ -188,10 +185,14 @@ fn load_workspace(path: &Path, root: &Path) -> Result<Workspace, String> {
     }
 }
 pub fn start(dir: PathBuf, root: PathBuf, scan: bool) -> Result<(Host, Local), String> {
-    use std::os::unix::fs::DirBuilderExt;
-    fs::DirBuilder::new()
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder
         .recursive(true)
-        .mode(0o700)
         .create(&dir)
         .map_err(|e| e.to_string())?;
     let lock = fs::OpenOptions::new()
@@ -222,8 +223,14 @@ pub fn start(dir: PathBuf, root: PathBuf, scan: bool) -> Result<(Host, Local), S
         slots: Arc::new(tokio::sync::Semaphore::new(4)),
     };
     let shells = Shells::default();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    let guard = rt.enter();
     let control =
         control::Endpoint::bind(&dir).map_err(|e| format!("Cannot start Cormac CLI: {e}"))?;
+    drop(guard);
     let local = Local {
         focus: control.focus.subscribe(),
         pages: control.pages.clone(),
@@ -259,10 +266,6 @@ pub fn start(dir: PathBuf, root: PathBuf, scan: bool) -> Result<(Host, Local), S
         .name("Cormac host".into())
         .spawn(move || {
             let _lock = lock;
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap();
             let tasks = tokio::task::LocalSet::new();
             let dir = actor.dir.clone();
             let events = actor.service.tx.clone();
@@ -632,7 +635,7 @@ impl Actor {
                 .split_whitespace()
                 .next()
                 .unwrap_or("ACP")
-                .rsplit('/')
+                .rsplit(['/', '\\'])
                 .next()
                 .unwrap_or("ACP")
                 .to_string();
@@ -746,6 +749,7 @@ impl Actor {
                     if changed{self.publish();changed=false}
                 }
                 signal=rx.recv()=>match signal{
+                    Some(Signal::Browser(session))=>remote::start(session,self.service.slots.clone()),
                     Some(Signal::Control(args,result))=>{
                         let response=self.dispatch_inner(args);
                         if response.is_ok(){self.publish();}

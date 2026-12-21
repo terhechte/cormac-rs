@@ -3,6 +3,9 @@ name = "cormac-ui"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+portable = ["dep:image"]
+
 [dependencies]
 cormac-core.workspace = true
 hyperui.workspace = true
@@ -12,16 +15,25 @@ serde_json.workspace = true
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 arboard = { version = "3", default-features = false }
 rfd = "0.15"
+open = "5.4"
+qrcode = { version = "0.15", default-features = false, features = ["std"] }
+
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Load the portal client's Wayland backend on demand on X11 systems.
+wayland-backend = { version = "0.3", features = ["dlopen"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "0.2"
 serde.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
+image = { optional = true, version = "0.25", default-features = false, features = ["jpeg"] }
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSWindow", "NSMenu", "NSMenuItem"] }
 objc2-foundation = "0.3"
-qrcode = { version = "0.15", default-features = false, features = ["std"] }
 block2 = "0.6"
 objc2-web-kit = { version = "0.3.2", default-features = false, features = [
     "std", "block2", "objc2-app-kit", "objc2-core-foundation", "WKWebView",

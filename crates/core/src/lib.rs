@@ -2,8 +2,32 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use url::Url;
+pub mod browser;
 mod sync;
 pub use sync::{Delta, WIRE_VERSION};
+
+/// Workspace paths belong to the host, even in a WASM viewer. Accept drive
+/// roots and UNC shares as well as Unix paths, never drive-relative locations.
+pub fn absolute_location(path: &str) -> bool {
+    if path.contains('\0') {
+        return false;
+    }
+    if path.starts_with('/') {
+        return true;
+    }
+    let extended = path.strip_prefix(r"\\?\");
+    let share = match extended {
+        Some(path) => path.strip_prefix(r"UNC\"),
+        None => path.strip_prefix(r"\\"),
+    };
+    if let Some(share) = share {
+        let mut parts = share.split(['/', '\\']);
+        return parts.next().is_some_and(|s| !matches!(s, "" | "." | ".."))
+            && parts.next().is_some_and(|s| !s.is_empty());
+    }
+    let path = extended.unwrap_or(path);
+    matches!(path.as_bytes(),[d,b':',b'\\'|b'/',..] if d.is_ascii_alphabetic())
+}
 
 /// Resolve address bar input consistently across native and embedded browsers.
 pub fn browser_address(input: &str) -> Result<Url, &'static str> {
@@ -12,11 +36,11 @@ pub fn browser_address(input: &str) -> Result<Url, &'static str> {
         return Err("Enter a web address or a search.");
     }
     #[cfg(target_arch = "wasm32")]
-    if s.starts_with('/') || s.starts_with("~/") {
+    if absolute_location(s) || s.starts_with("~/") {
         return Err("Serve local files over HTTP and open the server in Host mode.");
     }
     #[cfg(not(target_arch = "wasm32"))]
-    if s.starts_with('/') || s.starts_with("~/") {
+    if absolute_location(s) || s.starts_with("~/") {
         let path = if let Some(part) = s.strip_prefix("~/") {
             std::env::home_dir()
                 .ok_or("Home directory unavailable")?
@@ -178,11 +202,11 @@ impl PaneContent {
             return Err("Invalid pane location".into());
         }
         match self {
-            Self::Files(_) if !path.starts_with('/') => {
+            Self::Files(_) if !absolute_location(path) => {
                 Err("Choose an absolute folder path".into())
             }
             Self::Image(_)
-                if !path.is_empty() && (!path.starts_with('/') || !is_image_path(path)) =>
+                if !path.is_empty() && (!absolute_location(path) || !is_image_path(path)) =>
             {
                 Err("Choose a supported image file".into())
             }
@@ -200,8 +224,8 @@ impl PaneContent {
     pub fn title(&self) -> String {
         let name = match self {
             Self::Files(path) | Self::Image(path) => path
-                .trim_end_matches('/')
-                .rsplit('/')
+                .trim_end_matches(['/', '\\'])
+                .rsplit(['/', '\\'])
                 .next()
                 .unwrap_or_default(),
             Self::Browser(url) => url
@@ -223,7 +247,7 @@ impl PaneContent {
                 }
             }
             Self::Browser(url) if url.starts_with("file:///") => {
-                url.rsplit('/').next().unwrap_or("Browser").into()
+                url.rsplit(['/', '\\']).next().unwrap_or("Browser").into()
             }
             Self::Browser(_) if name.is_empty() => "Browser".into(),
             Self::Image(_) if name.is_empty() => "Image preview".into(),
@@ -604,9 +628,7 @@ impl Workspace {
                                 add(l.id)
                                     && match (&l.content, &l.agent, &l.cwd) {
                                         (Some(doc), None, None) => doc.validate().is_ok(),
-                                        (None, None, Some(path)) => {
-                                            path.starts_with('/') && !path.contains('\0')
-                                        }
+                                        (None, None, Some(path)) => absolute_location(path),
                                         (None, _, None) => true,
                                         _ => false,
                                     }
@@ -640,8 +662,8 @@ impl Workspace {
                 self.recent.insert(0, root.clone());
                 self.recent.truncate(8);
                 let name = root
-                    .trim_end_matches('/')
-                    .rsplit('/')
+                    .trim_end_matches(['/', '\\'])
+                    .rsplit(['/', '\\'])
                     .next()
                     .filter(|s| !s.is_empty())
                     .unwrap_or("Home")
@@ -714,7 +736,7 @@ impl Workspace {
                                 (None, Some(content), None)
                             }
                             TerminalAt { cwd, .. } => {
-                                if !cwd.starts_with('/') || cwd.contains('\0') {
+                                if !absolute_location(&cwd) {
                                     return Err("Choose an absolute folder path".into());
                                 }
                                 (None, None, Some(cwd))
@@ -740,7 +762,7 @@ impl Workspace {
                                         label.split_whitespace().next()
                                     }
                                 })
-                                .and_then(|s| s.rsplit('/').next())
+                                .and_then(|s| s.rsplit(['/', '\\']).next())
                                 .unwrap_or("Terminal")
                                 .to_string()
                         };
@@ -1082,7 +1104,7 @@ pub trait WebAccess: Send + Sync {
     fn devices(&self) -> Devices;
     fn device_action(&mut self, action: DeviceAction) -> Result<(), String>;
 }
-/// Transient WebKit state reported to the same-user CLI.
+/// Transient browser state reported to the same-user CLI.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct DesktopPage {
     pub title: String,
@@ -1093,6 +1115,9 @@ pub struct DesktopPage {
 
 /// Native and remote clients implement this interface without platform dependencies in core.
 pub trait Client: Send + Sync + 'static {
+    fn desktop_browser(&mut self) -> Option<Box<dyn browser::Channel>> {
+        None
+    }
     type Shell;
     fn web_access(&mut self) -> Option<&mut dyn WebAccess> {
         None
@@ -1301,5 +1326,35 @@ mod tests {
         );
         w.version += 1;
         assert!(!w.valid());
+    }
+}
+
+#[test]
+fn host_paths_round_trip_across_viewers() {
+    for s in [
+        r"C:\Users\demo",
+        r"\\?\C:\Users\demo",
+        "D:/demo",
+        r"\\machine\share\demo",
+        r"\\?\UNC\machine\share\demo",
+        "/home/demo",
+    ] {
+        assert!(absolute_location(s));
+        let mut w = Workspace::default();
+        w.edit(Edit::Project(s.into())).unwrap();
+        assert_eq!(w.projects[0].name, "demo");
+        assert!(PaneContent::Files(s.into()).validate().is_ok());
+    }
+    for s in [
+        "relative",
+        "C:relative",
+        r"\rooted",
+        r"\\machine",
+        r"UNC\machine\share",
+        r"\\?\relative",
+        r"\\.\pipe\demo",
+        "/bad\0path",
+    ] {
+        assert!(!absolute_location(s));
     }
 }

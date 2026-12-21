@@ -1,4 +1,5 @@
-#[cfg(target_os = "macos")]
+mod compact;
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) mod devices;
 pub(super) mod minimap;
 pub(super) mod settings;
@@ -144,8 +145,56 @@ pub fn layout(mut commands: Commands, old: Query<Entity, With<Chrome>>, mut view
         z: -4,
     };
     v.positions.clear();
+    v.input_rect = None;
     let (w, h) = (v.size.x, v.size.y);
     c.surface(rect(0., 0., w, h), Tok::Canvas, 0.);
+    if v.compact() {
+        compact::draw(&mut c, v);
+    } else {
+        desktop(&mut c, v);
+    }
+    let project = v.current();
+    if project.as_ref().is_none_or(|p| p.cards.is_empty()) {
+        c.label(
+            rect(w / 2. - 120., h / 2. - 58., 300., 35.),
+            "Your workspace",
+            Tok::Text,
+            22.,
+            true,
+        );
+        c.button(
+            rect(w / 2. - 120., h / 2., 110., 34.),
+            "Open project",
+            NewProject,
+            true,
+        );
+        if project.is_some() {
+            c.button(
+                rect(w / 2., h / 2., 120., 34.),
+                "Create card",
+                Show(Picker(false)),
+                false,
+            );
+        }
+    }
+    if let Some(o) = v.overlay.clone() {
+        overlay(&mut c, v, &o)
+    }
+    if !v.toast.is_empty() {
+        c.z = 31;
+        c.surface(rect(12., h - 37., w - 24., 33.), Tok::DangerSoft, 8.);
+        c.label(
+            rect(23., h - 37., w - 48., 33.),
+            &v.toast,
+            Tok::Danger,
+            13.,
+            true,
+        );
+    }
+    v.boxes = c.hits;
+}
+fn desktop(c: &mut Canvas, v: &mut View) {
+    let (w, h) = (v.size.x, v.size.y);
     c.z = -3;
     c.surface(rect(0., 0., w, 50.), Tok::Panel, 0.);
     c.surface(rect(0., 49., w, 1.), Tok::Border, 0.);
@@ -182,7 +231,7 @@ pub fn layout(mut commands: Commands, old: Query<Entity, With<Chrome>>, mut view
             c.surface(rect(line, 9., 3., 32.), Tok::Accent, 1.5);
         }
         c.z = 1;
-        minimap::swatch(&mut c, rect(x + 9., 21., 8., 8.), p.color);
+        minimap::swatch(c, rect(x + 9., 21., 8., 8.), p.color);
         c.label(
             rect(x + 23., 10., 79., 30.),
             short(&p.name, 11),
@@ -221,7 +270,11 @@ pub fn layout(mut commands: Commands, old: Query<Entity, With<Chrome>>, mut view
             attention > 0,
         ),
         (
-            preferences::binding(v, "Command palette", "⌘K").into(),
+            if cfg!(any(windows, target_os = "linux")) {
+                "Menu".into()
+            } else {
+                preferences::binding(v, "Command palette", "⌘K").into()
+            },
             56.,
             Show(Palette),
             false,
@@ -237,13 +290,13 @@ pub fn layout(mut commands: Commands, old: Query<Entity, With<Chrome>>, mut view
     let mut bottom = h - 32.;
     let project = v.current().cloned();
     let status_width = 330.;
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_arch = "wasm32"))]
     let status_width = if v.web_enabled {
         c.z = 4;
         c.button(
             rect(w - 281., h - 29., 115., 23.),
             "Web on · Stop",
-            Web(macos::WebAction::Stop),
+            Web(access::WebAction::Stop),
             true,
         );
         c.z = 0;
@@ -390,7 +443,7 @@ pub fn layout(mut commands: Commands, old: Query<Entity, With<Chrome>>, mut view
                 )
             }
             let inside = rect(x + 4., 100., width - 8., r.height() - 42.);
-            pane(&mut c, v, &card.tree, inside, &mut vec![]);
+            pane(c, v, &card.tree, inside, &mut vec![]);
             if !v.max {
                 c.hits
                     .push((rect(x + width - 4., 62., 10., r.height()), Resize(id, x)))
@@ -408,29 +461,6 @@ pub fn layout(mut commands: Commands, old: Query<Entity, With<Chrome>>, mut view
             12.,
             false,
         );
-    }
-    if project.as_ref().is_none_or(|p| p.cards.is_empty()) {
-        c.label(
-            rect(w / 2. - 120., h / 2. - 58., 300., 35.),
-            "Your workspace",
-            Tok::Text,
-            22.,
-            true,
-        );
-        c.button(
-            rect(w / 2. - 120., h / 2., 110., 34.),
-            "Open project",
-            NewProject,
-            true,
-        );
-        if project.is_some() {
-            c.button(
-                rect(w / 2., h / 2., 120., 34.),
-                "Create card",
-                Show(Picker(false)),
-                false,
-            );
-        }
     }
     c.z = 4;
     c.label(
@@ -455,21 +485,6 @@ pub fn layout(mut commands: Commands, old: Query<Entity, With<Chrome>>, mut view
             vim::active(v),
         );
     }
-    if let Some(o) = v.overlay.clone() {
-        overlay(&mut c, v, &o)
-    }
-    if !v.toast.is_empty() {
-        c.z = 31;
-        c.surface(rect(12., h - 37., w - 24., 33.), Tok::DangerSoft, 8.);
-        c.label(
-            rect(23., h - 37., w - 48., 33.),
-            &v.toast,
-            Tok::Danger,
-            13.,
-            true,
-        );
-    }
-    v.boxes = c.hits;
 }
 fn parts(r: Rect, axis: Axis, ratio: f32, gap: f32) -> (Rect, Rect, Rect) {
     let mut a = r;
@@ -527,14 +542,54 @@ fn pane(c: &mut Canvas, v: &mut View, tree: &Tree, r: Rect, path: &mut Vec<bool>
                 );
                 content.min.y += 32.;
             } else if let Some(PaneContent::Browser(_)) = &p.content {
-                let label = if cfg!(any(target_os = "macos", target_arch = "wasm32")) {
-                    "Web browser"
-                } else {
-                    "Open this browser pane in Cormac on your Mac"
-                };
+                #[cfg(any(
+                    windows,
+                    target_os = "linux",
+                    all(target_os = "macos", feature = "portable")
+                ))]
+                {
+                    let y = r.min.y + 3.;
+                    let x = r.min.x + 4.;
+                    for (n, (title, motion)) in [
+                        ("‹", vim::Motion::Back),
+                        ("›", vim::Motion::Forward),
+                        ("Reload", vim::Motion::Reload),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        c.button(
+                            rect(x + n as f32 * 32., y, if n == 2 { 56. } else { 29. }, 30.),
+                            title,
+                            Browse(id, motion),
+                            false,
+                        );
+                    }
+                    let address = p.content.as_ref().unwrap().location();
+                    let area = rect(x + 124., y, r.width() - 132., 30.);
+                    c.surface(area, Tok::FieldRaised, 7.);
+                    c.label(
+                        rect(area.min.x + 8., y, area.width() - 15., 30.),
+                        if address.is_empty() {
+                            "Enter address or search…"
+                        } else {
+                            address
+                        },
+                        Tok::Text,
+                        13.,
+                        false,
+                    );
+                    c.hits.push((area, Browse(id, vim::Motion::Open)));
+                    content.min.y += 36.;
+                }
                 c.label(
-                    rect(r.min.x + 16., r.center().y - 16., r.width() - 32., 32.),
-                    label,
+                    rect(
+                        content.min.x + 16.,
+                        content.center().y - 16.,
+                        content.width() - 32.,
+                        32.,
+                    ),
+                    "Web browser",
                     Tok::Text2,
                     13.,
                     true,
@@ -600,7 +655,7 @@ fn overlay(c: &mut Canvas, v: &mut View, o: &Overlay) {
             if matches!(o, Map(..)) { 0.12 } else { 0.52 },
         )),
     ));
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_arch = "wasm32"))]
     if matches!(o, RemoteDevices) {
         devices::draw(c, v);
         return;
@@ -625,7 +680,7 @@ fn overlay(c: &mut Canvas, v: &mut View, o: &Overlay) {
             | MacPath(_)
     );
     let detail = matches!(o, Detail(_) | ToolDetail);
-    let width = (w - 48.).min(
+    let width = (w - if v.compact() { 16. } else { 48. }).min(
         if detail || matches!(o, Search | FileSearch | Agents(_) | Options(_) | Center) {
             780.
         } else {
@@ -634,14 +689,16 @@ fn overlay(c: &mut Canvas, v: &mut View, o: &Overlay) {
     );
     let rows = menus::rows(v);
     let header = if field { 110. } else { 60. };
-    let count = (((h - header - 90.) / 38.) as usize).clamp(2, 12);
+    let pitch = if v.compact() { 46. } else { 38. };
+    let count =
+        (((h - header - if v.compact() { 36. } else { 90. }) / pitch) as usize).clamp(1, 12);
     let height = if detail {
         h - 80.
     } else {
-        header + rows.len().clamp(1, count) as f32 * 38. + 16.
+        header + rows.len().clamp(1, count) as f32 * pitch + 16.
     };
     let x = (w - width) / 2.;
-    let y = ((h - height) * 0.3).max(24.);
+    let y = ((h - height) * 0.3).max(if v.compact() { 6. } else { 24. });
     c.surface(rect(x, y, width, height), Tok::Panel, 15.);
     c.z = 10;
     c.hits.push((rect(x, y, width, height), Ignore));
@@ -659,7 +716,8 @@ fn overlay(c: &mut Canvas, v: &mut View, o: &Overlay) {
         false,
     );
     if field {
-        c.surface(rect(x + 15., y + 53., width - 30., 39.), Tok::Field, 8.);
+        v.input_rect = Some(rect(x + 15., y + 53., width - 30., 39.));
+        c.surface(v.input_rect.unwrap(), Tok::Field, 8.);
         let text = if v.input.is_empty() {
             if matches!(o, Search) {
                 "Search messages    project:   agent:   since:YYYY-MM-DD".into()
@@ -670,14 +728,28 @@ fn overlay(c: &mut Canvas, v: &mut View, o: &Overlay) {
             } else if matches!(o, Recent) {
                 "Filter recent folders…".into()
             } else if matches!(o, MacPath(_)) {
-                #[cfg(target_os = "macos")]
+                #[cfg(not(target_arch = "wasm32"))]
                 let client_url = matches!(o, MacPath(PathUse::ClientUrl));
-                #[cfg(not(target_os = "macos"))]
+                #[cfg(target_arch = "wasm32")]
                 let client_url = false;
                 if client_url {
                     "https://your-site.example/cormac/".into()
                 } else {
-                    "Absolute path on the Mac".into()
+                    #[cfg(any(
+                        windows,
+                        target_os = "linux",
+                        all(target_os = "macos", feature = "portable")
+                    ))]
+                    if matches!(o, MacPath(PathUse::Address(_))) {
+                        "URL, localhost:3000 or search…".into()
+                    } else {
+                        "Absolute path on the host".into()
+                    }
+                    #[cfg(any(
+                        target_arch = "wasm32",
+                        all(target_os = "macos", not(feature = "portable"))
+                    ))]
+                    "Absolute path on the host".into()
                 }
             } else {
                 "Type here…".into()
@@ -739,9 +811,9 @@ fn overlay(c: &mut Canvas, v: &mut View, o: &Overlay) {
     for (i, (name, hint, a)) in rows.iter().enumerate().skip(v.skip).take(count) {
         let r = rect(
             x + 12.,
-            y + header + (i - v.skip) as f32 * 38.,
+            y + header + (i - v.skip) as f32 * pitch,
             width - 24.,
-            35.,
+            pitch - 3.,
         );
         let e = c.surface(
             r,
@@ -786,7 +858,7 @@ fn overlay(c: &mut Canvas, v: &mut View, o: &Overlay) {
                 r.min.x + indent,
                 r.min.y,
                 width - hint_w - 38. - indent,
-                35.,
+                pitch - 3.,
             ),
             name,
             Tok::Text,
@@ -795,7 +867,7 @@ fn overlay(c: &mut Canvas, v: &mut View, o: &Overlay) {
         );
         if !hint.is_empty() {
             c.label(
-                rect(r.max.x - hint_w, r.min.y, hint_w - 4., 35.),
+                rect(r.max.x - hint_w, r.min.y, hint_w - 4., pitch - 3.),
                 hint,
                 Tok::Text2,
                 12.,

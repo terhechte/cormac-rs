@@ -1,5 +1,6 @@
 //! Render the file and image panes using an isolated profile, without starting a shell.
 //! cargo run --example panes -- /absolute/path/to/output
+//! cargo run --features portable --example panes -- /absolute/path/to/output --browser
 use bevy::{
     input::{
         ButtonState,
@@ -40,7 +41,7 @@ fn main() {
     fs::create_dir_all(&out).unwrap();
     let dir = tempfile::Builder::new()
         .prefix("Cormac-")
-        .tempdir_in("/tmp")
+        .tempdir()
         .unwrap();
     let project = dir.path().join("Projects/Design/Atelier");
     for folder in ["Exports", "Reference", "Textures", "Typography"] {
@@ -59,7 +60,16 @@ fn main() {
     let mut w = Workspace::default();
     let root = project.to_str().unwrap().to_owned();
     let shell = w.edit(Edit::Project(root.clone())).unwrap().unwrap();
-    for content in [PaneContent::Files(root), PaneContent::Image(String::new())] {
+    let browser = std::env::args_os().nth(2).is_some_and(|s| s == "--browser");
+    let cards = if browser {
+        [
+            PaneContent::Browser(sample_site()),
+            PaneContent::Image(project.join("Alpine dusk.svg").display().to_string()),
+        ]
+    } else {
+        [PaneContent::Files(root), PaneContent::Image(String::new())]
+    };
+    for content in cards {
         w.edit(Edit::Open {
             project: w.selected,
             after: None,
@@ -68,6 +78,9 @@ fn main() {
         .unwrap();
     }
     w.edit(Edit::CloseCard(shell)).unwrap();
+    if browser {
+        w.projects[0].cards[0].width = 506.;
+    }
     w.projects[0].cards[1].width = 794.;
     w.remember(w.selected, w.projects[0].cards[0].tree.first());
     fs::write(
@@ -97,14 +110,22 @@ fn main() {
                     });
                 }
             };
-            match *frame {
+            match if browser {
+                frame.saturating_sub(100)
+            } else {
+                *frame
+            } {
                 // Pick the first image using the same keyboard route as the Files list.
-                25..=29 => tap(KeyCode::ArrowDown, Key::ArrowDown),
-                32 => tap(KeyCode::Space, Key::Space),
+                25..=29 if !browser => tap(KeyCode::ArrowDown, Key::ArrowDown),
+                32 if !browser => tap(KeyCode::Space, Key::Space),
                 100 => {
                     commands
                         .spawn(Screenshot::primary_window())
-                        .observe(save_to_disk(out.join("preview.png")));
+                        .observe(save_to_disk(out.join(if browser {
+                            "chromium.png"
+                        } else {
+                            "preview.png"
+                        })));
                 }
                 128 => {
                     exit.write(AppExit::Success);
@@ -114,4 +135,37 @@ fn main() {
         },
     );
     app.run();
+}
+
+// Keep the renderer fixture independent of external sites and personal files.
+fn sample_site() -> String {
+    use std::io::{Read, Write};
+    let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = socket.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let body = r#"<!doctype html><meta charset="utf-8"><title>Atelier</title>
+        <style>
+        body{margin:0;padding:40px 30px;background:#fff2db;color:#302658;font:17px/1.5 system-ui}
+        header{font-weight:700;letter-spacing:3px;border-bottom:1px solid;padding-bottom:20px}
+        h1{font:64px/1 Georgia,serif;letter-spacing:-3px;margin:50px 0 15px}
+        figure{display:flex;height:98px;margin:48px 0 20px;border-radius:12px;overflow:hidden}
+        i{flex:1}code{font:14px monospace}small{float:right;letter-spacing:0}
+        </style>
+        <header>ATELIER <small>Series 01</small></header>
+        <h1>Alpine dusk</h1>
+        A palette for the last light on the lake.
+        <figure><i style="background:#654ea3"></i><i style="background:#ec7d83"></i><i style="background:#ffbb70"></i><i style="background:#964c81"></i><i style="background:#302658"></i></figure>
+        <code>#654ea3 &nbsp; #ec7d83 &nbsp; #ffbb70 &nbsp; #964c81 &nbsp; #302658</code>"#;
+        for mut client in socket.incoming().flatten() {
+            let _ = client.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            if client.read(&mut [0; 4096]).is_ok_and(|n| n > 0) {
+                let _ = write!(
+                    client,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        }
+    });
+    format!("http://{addr}/")
 }

@@ -109,6 +109,10 @@ pub fn find(root: &str, query: &str) -> Result<DirectoryListing, String> {
             let Some(relative) = file.strip_prefix(root).ok().and_then(Path::to_str) else {
                 continue;
             };
+            #[cfg(windows)]
+            let relative = relative.replace('\\', "/");
+            #[cfg(windows)]
+            let relative = relative.as_str();
             if relative.to_lowercase().contains(&query) {
                 let lower = name.to_lowercase();
                 let rank = if lower == query {
@@ -230,12 +234,14 @@ pub fn preview_page(path: &str, page: usize) -> Result<ImagePreview, String> {
     };
     image.bytes = bytes.len() as u64;
     image.format = format;
-    // CoreGraphics and tiny-skia return premultiplied color. Bevy samples straight RGBA.
-    for pixel in image.rgba.as_chunks_mut::<4>().0 {
-        let a = u16::from(pixel[3]);
-        if a != 0 && a != 255 {
-            for c in &mut pixel[..3] {
-                *c = ((u16::from(*c) * 255 + a / 2) / a).min(255) as u8;
+    if image.format == "SVG" || cfg!(all(target_os = "macos", not(feature = "portable"))) {
+        // CoreGraphics and tiny-skia return premultiplied color. Bevy samples straight RGBA.
+        for pixel in image.rgba.as_chunks_mut::<4>().0 {
+            let a = u16::from(pixel[3]);
+            if a != 0 && a != 255 {
+                for c in &mut pixel[..3] {
+                    *c = ((u16::from(*c) * 255 + a / 2) / a).min(255) as u8;
+                }
             }
         }
     }
@@ -243,7 +249,7 @@ pub fn preview_page(path: &str, page: usize) -> Result<ImagePreview, String> {
     Ok(image)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(feature = "portable")))]
 fn pdf(bytes: &[u8], position: usize) -> Result<ImagePreview, String> {
     use objc2_core_foundation::{CFData, CGPoint, CGRect, CGSize};
     use objc2_core_graphics::{
@@ -310,9 +316,50 @@ fn pdf(bytes: &[u8], position: usize) -> Result<ImagePreview, String> {
     })
 }
 
-#[cfg(not(target_os = "macos"))]
-fn pdf(_: &[u8], _: usize) -> Result<ImagePreview, String> {
-    Err("PDF preview requires a Mac host".into())
+#[cfg(any(not(target_os = "macos"), feature = "portable"))]
+fn pdf(bytes: &[u8], position: usize) -> Result<ImagePreview, String> {
+    use hayro::{
+        PixmapSettings, RenderCache, hayro_syntax::Pdf, vello_cpu::color::palette::css::WHITE,
+    };
+    let doc = Pdf::new(bytes.to_vec()).map_err(|_| "Cannot read PDF")?;
+    let pages = doc.pages();
+    let page = position
+        .checked_sub(1)
+        .and_then(|i| pages.get(i))
+        .ok_or("Invalid page number")?;
+    let (w, h) = page.render_dimensions();
+    if !w.is_finite() || !h.is_finite() || w <= 0. || h <= 0. {
+        return Err("Invalid PDF size".into());
+    }
+    let scale = (2560. / w.max(h)).min(3.);
+    if w.min(h) * scale < 1. {
+        return Err("Invalid PDF dimensions".into());
+    }
+    let pixels = hayro::render(
+        page,
+        &RenderCache::new(),
+        &Default::default(),
+        &Default::default(),
+        &PixmapSettings {
+            x_scale: scale,
+            y_scale: scale,
+            bg_color: WHITE,
+        },
+    );
+    let width = pixels.width().into();
+    let height = pixels.height().into();
+    Ok(ImagePreview {
+        rgba: pixels.data_as_u8_slice().to_vec(),
+        width,
+        height,
+        original_width: width,
+        original_height: height,
+        bytes: bytes.len() as u64,
+        format: "PDF".into(),
+        position,
+        total: pages.len(),
+        ..Default::default()
+    })
 }
 
 fn svg(bytes: &[u8]) -> Result<ImagePreview, String> {
@@ -352,7 +399,7 @@ fn svg(bytes: &[u8]) -> Result<ImagePreview, String> {
     })
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(feature = "portable")))]
 fn raster(bytes: &[u8]) -> Result<ImagePreview, String> {
     use objc2_core_foundation::{
         CFBoolean, CFData, CFDictionary, CFNumber, CFString, CFType, CGPoint, CGRect, CGSize,
@@ -446,9 +493,33 @@ fn raster(bytes: &[u8]) -> Result<ImagePreview, String> {
     })
 }
 
-#[cfg(not(target_os = "macos"))]
-fn raster(_bytes: &[u8]) -> Result<ImagePreview, String> {
-    Err("A Mac host is required for this format".into())
+#[cfg(any(not(target_os = "macos"), feature = "portable"))]
+fn raster(bytes: &[u8]) -> Result<ImagePreview, String> {
+    use image::{GenericImageView, ImageReader};
+    let mut reader = ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| e.to_string())?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(256 * 1024 * 1024);
+    limits.max_image_width = Some(32768);
+    limits.max_image_height = Some(32768);
+    reader.limits(limits);
+    let image = reader.decode().map_err(|e| e.to_string())?;
+    let (original_width, original_height) = image.dimensions();
+    let picture = if original_width.max(original_height) > MAX_EDGE {
+        image.thumbnail(MAX_EDGE, MAX_EDGE)
+    } else {
+        image
+    };
+    let (width, height) = picture.dimensions();
+    Ok(ImagePreview {
+        rgba: picture.into_rgba8().into_raw(),
+        width,
+        height,
+        original_width,
+        original_height,
+        ..Default::default()
+    })
 }
 #[cfg(test)]
 mod tests {
@@ -471,7 +542,6 @@ mod tests {
         assert!(find(root.to_str().unwrap(), " ").is_err());
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn pdf_pages_are_rendered_individually_and_bounds_checked() {
         let mut bytes = String::from("%PDF-1.4\n");
@@ -524,7 +594,6 @@ mod tests {
         assert!(list(name).is_err());
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn image_io_preserves_rows_and_alpha() {
         use resvg::tiny_skia::{Color, Pixmap};

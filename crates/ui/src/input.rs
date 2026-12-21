@@ -82,9 +82,8 @@ pub(super) fn shortcut(
     shift: bool,
     alt: bool,
 ) -> Option<Action> {
-    if cmd
-        && !ctrl
-        && !shift
+    if ((cmd && !ctrl && !shift)
+        || (cfg!(any(windows, target_os = "linux")) && ctrl && shift && !cmd))
         && !alt
         && let Some(i) = digit(key)
     {
@@ -99,7 +98,7 @@ pub(super) fn shortcut(
         return None;
     }
     let chord = preferences::chord(key, cmd, ctrl, shift, alt)?;
-    if chord == "⌘R"
+    if (chord == "⌘R" || cfg!(any(windows, target_os = "linux")) && chord == "⌃⇧R")
         && matches!(
             v.state
                 .workspace
@@ -186,6 +185,16 @@ pub fn keys(
         let alt = mods.alt();
         let k = e.key_code;
         let mut action = None;
+        #[cfg(any(windows, target_os = "linux"))]
+        let (cmd, ctrl, shift) = if ctrl
+            && !alt
+            && (v.overlay.is_some() && matches!(k, KeyA | KeyC | KeyV)
+                || shift && matches!(k, KeyC | KeyV))
+        {
+            (true, false, false)
+        } else {
+            (cmd, ctrl, shift)
+        };
         #[cfg(target_arch = "wasm32")]
         if (cmd || ctrl && shift)
             && k == KeyV
@@ -354,7 +363,7 @@ pub fn pointer(
     _main: bevy::ecs::system::NonSendMarker,
 ) {
     let v = &mut *view;
-    let Some(pos) = w.cursor_position() else {
+    let Some(pos) = v.touch_position.or_else(|| w.cursor_position()) else {
         if !buttons.pressed(MouseButton::Left) {
             v.dirty |= v.drag.take().is_some();
             v.quick_preview = None;
@@ -627,17 +636,25 @@ mod tests {
             .unwrap()
             .unwrap();
         v.select(id);
+        let pc = cfg!(any(windows, target_os = "linux"));
         assert!(matches!(
-            shortcut(&v, KeyR, true, false, false, false),
+            shortcut(&v, KeyR, !pc, pc, pc, false),
             Some(Show(Recent))
         ));
         assert!(matches!(
-            shortcut(&v, KeyCode::Tab, false, false, true, true),
+            shortcut(
+                &v,
+                if pc { ArrowUp } else { KeyCode::Tab },
+                false,
+                pc,
+                true,
+                !pc
+            ),
             Some(Cycle(-1))
         ));
         v.preferences.recording = Some("Minimap");
         let e = event(KeyK, Key::Character("k".into()), "k");
-        preferences::key(&mut v, &mut port, &e, true, false, false, false);
+        preferences::key(&mut v, &mut port, &e, !pc, pc, pc, false);
         assert!(v.toast.contains("Command palette"));
         assert_eq!(v.preferences.recording, Some("Minimap"));
         v.state
@@ -662,7 +679,7 @@ mod tests {
             .unwrap()
             .unwrap();
         v.select(id);
-        assert!(shortcut(&v, KeyR, true, false, false, false).is_none());
+        assert!(shortcut(&v, KeyR, !pc, pc, pc, false).is_none());
     }
 
     #[test]
@@ -776,12 +793,21 @@ mod tests {
             outputs.push(bridge);
         }
         app.update();
-        let cmd = event(KeyCode::SuperLeft, Key::Super, "");
+        let pc = cfg!(any(windows, target_os = "linux"));
+        let cmd = if pc {
+            event(KeyCode::ControlLeft, Key::Control, "")
+        } else {
+            event(KeyCode::SuperLeft, Key::Super, "")
+        };
         let shift = event(KeyCode::ShiftLeft, Key::Shift, "");
         for mut key in [
             cmd.clone(),
             shift.clone(),
-            event(KeyCode::Period, Key::Character(">".into()), ">"),
+            if pc {
+                event(KeyCode::KeyM, Key::Character("M".into()), "M")
+            } else {
+                event(KeyCode::Period, Key::Character(">".into()), ">")
+            },
             KeyboardInput {
                 state: ButtonState::Released,
                 ..shift

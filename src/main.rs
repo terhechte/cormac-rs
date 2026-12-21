@@ -1,5 +1,21 @@
 use std::path::PathBuf;
 
+fn profile(home: &std::path::Path) -> PathBuf {
+    #[cfg(target_os = "windows")]
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| home.join("AppData/Local"));
+    #[cfg(target_os = "linux")]
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| home.join(".local/share"));
+    #[cfg(target_os = "macos")]
+    let base = home.join("Library/Application Support");
+    base.join("Cormac Rust")
+}
+
 fn assets() -> PathBuf {
     if let Some(dir) = std::env::var_os("CORMAC_WEB_DIR") {
         return dir.into();
@@ -9,6 +25,12 @@ fn assets() -> PathBuf {
         && parent.ends_with("Contents/MacOS")
     {
         return parent.parent().unwrap().join("Resources/Web");
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+        && dir.join("Web").is_dir()
+    {
+        return dir.join("Web");
     }
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Build/Web")
 }
@@ -22,7 +44,7 @@ fn launch() -> Result<(), String> {
     let home = std::env::home_dir().ok_or("Missing home directory")?;
     let dir = std::env::var_os("CORMAC_PROFILE")
         .map(PathBuf::from)
-        .unwrap_or_else(|| home.join("Library/Application Support/Cormac Rust"));
+        .unwrap_or_else(|| profile(&home));
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--ctl")) {
         let reply = cormac_host::invoke_at(
             &dir,
@@ -71,7 +93,7 @@ fn launch() -> Result<(), String> {
     client.set_web_assets(assets());
     if let Some(port) = web {
         let link = client.start_web(port)?;
-        println!("Private Cormac link (full Mac workspace access): {link}");
+        println!("Private Cormac link (full workspace access): {link}");
     }
     cormac_ui::run(client);
     Ok(())

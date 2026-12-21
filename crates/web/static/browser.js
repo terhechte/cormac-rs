@@ -157,7 +157,7 @@ class Page {
         this.root.hidden = !bounds;
         if (bounds) {
             const [x,y,w,h] = bounds;
-            Object.assign(this.root.style, {left:x+"px", top:y+"px", width:w+"px", height:h+"px"});
+            Object.assign(this.root.style, {left:"calc("+x+"px + env(safe-area-inset-left))", top:"calc("+y+"px + env(safe-area-inset-top))", width:w+"px", height:h+"px"});
         }
         if (this.model !== url) {
             this.model = url;
