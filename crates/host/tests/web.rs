@@ -16,9 +16,9 @@ async fn get(address: &str, host: &str, path: &str) -> String {
     let mut stream = TcpStream::connect(address).await.unwrap();
     let request = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
     stream.write_all(request.as_bytes()).await.unwrap();
-    let mut text = String::new();
-    stream.read_to_string(&mut text).await.unwrap();
-    text
+    let mut bytes = vec![];
+    stream.read_to_end(&mut bytes).await.unwrap();
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 #[tokio::test]
@@ -76,6 +76,7 @@ async fn private_web_client_shares_a_live_session_and_can_be_revoked() {
         for (path, mime) in [
             ("/browser.js", "text/javascript"),
             ("/mobile.js", "text/javascript"),
+            ("/icon.png", "image/png"),
             ("/pair.js", "text/javascript"),
             ("/browser.css", "text/css"),
         ] {

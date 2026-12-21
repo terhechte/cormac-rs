@@ -16,12 +16,33 @@ cargo build --locked -p cormac-web -p cormac-link --target wasm32-unknown-unknow
 mkdir -p "$out"
 wasm-bindgen --target web --out-dir "$out" --out-name cormac --no-typescript \
     "$target/wasm32-unknown-unknown/web/cormac-web.wasm"
-gzip -n -6 -c "$out/cormac_bg.wasm" > "$out/cormac_bg.wasm.gz.next"
-mv "$out/cormac_bg.wasm.gz.next" "$out/cormac_bg.wasm.gz"
 wasm-bindgen --target web --out-dir "$out" --out-name link --no-typescript \
     "$target/wasm32-unknown-unknown/web/cormac_link.wasm"
-gzip -n -6 -c "$out/link_bg.wasm" > "$out/link_bg.wasm.gz.next"
-mv "$out/link_bg.wasm.gz.next" "$out/link_bg.wasm.gz"
+# Binaryen removes unreachable code and debug names left in the bindgen output.
+optimize=${CORMAC_WASM_OPT:-auto}
+case "$optimize" in
+    auto) if command -v wasm-opt >/dev/null; then optimize=1; else optimize=0; fi;;
+    0|1) ;;
+    *) echo 'CORMAC_WASM_OPT must be auto, 0 or 1' >&2; exit 2;;
+esac
+total=0
+for name in cormac link; do
+    file="$out/${name}_bg.wasm"
+    if [ "$optimize" = 1 ]; then
+        wasm-opt -Oz --enable-bulk-memory --enable-sign-ext --enable-nontrapping-float-to-int \
+            --enable-mutable-globals --enable-reference-types --enable-multivalue \
+            --strip-debug --strip-producers "$file" -o "$file.next"
+        mv "$file.next" "$file"
+    fi
+    gzip -n -9 -c "$file" > "$file.gz.next"
+    mv "$file.gz.next" "$file.gz"
+    total=$((total + $(wc -c < "$file.gz")))
+done
+echo "Compressed WebAssembly (UI and pairing): $total bytes"
+if [ "$optimize" = 1 ] && [ "$total" -gt 16777216 ]; then
+    echo 'Optimized WebAssembly exceeds the 16 MiB release budget' >&2
+    exit 1
+fi
 cp crates/web/static/* "$out/"
 echo "$PWD/$out"
 ./scripts/package-web.sh

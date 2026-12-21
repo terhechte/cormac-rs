@@ -141,13 +141,37 @@ fn main() {
     );
     std::fs::create_dir_all(&out).unwrap();
     let mut app = cormac_ui::workspace_app(fixture());
+    // A fixed-size render target keeps captures independent of display DPI,
+    // occlusion and window-server presentation.
+    use bevy::{
+        camera::RenderTarget,
+        render::render_resource::{TextureFormat, TextureUsages},
+    };
+    let mut image = Image::new_target_texture(1320, 840, TextureFormat::Bgra8UnormSrgb, None);
+    image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+    let capture = app.world_mut().resource_mut::<Assets<Image>>().add(image);
+    let target = capture.clone();
+    app.add_systems(
+        PostStartup,
+        move |mut camera: Single<&mut RenderTarget, With<Camera2d>>,
+              mut window: Single<&mut Window>| {
+            window.resolution.set_scale_factor_override(Some(1.0));
+            window.resolution.set(1320., 840.);
+            **camera = RenderTarget::Image(target.clone().into());
+        },
+    );
     app.add_systems(
         Last,
         move |mut frame: Local<u32>,
+              time: Res<Time<Real>>,
               mut commands: Commands,
               mut keys: MessageWriter<KeyboardInput>,
               w: Single<Entity, With<Window>>,
               mut exit: MessageWriter<AppExit>| {
+            // Let the Metal pipeline and bundled fonts finish loading before recording.
+            if time.elapsed_secs() < 3.0 {
+                return;
+            }
             *frame += 1;
             let mut key = |key_code, logical_key: Key, state, text: &str| {
                 keys.write(KeyboardInput {
@@ -182,7 +206,7 @@ fn main() {
                         _ => "current",
                     };
                     commands
-                        .spawn(Screenshot::primary_window())
+                        .spawn(Screenshot::image(capture.clone()))
                         .observe(save_to_disk(out.join(format!("{name}.png"))));
                 }
                 165 => {

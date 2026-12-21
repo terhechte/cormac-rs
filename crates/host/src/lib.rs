@@ -5,6 +5,8 @@ mod control;
 pub use control::{invoke, invoke_at};
 mod devices;
 mod media;
+mod recovery;
+pub use recovery::{backups, restore};
 mod remote;
 mod terminal;
 mod web;
@@ -159,7 +161,13 @@ fn save(path: &Path, value: &impl serde::Serialize) -> std::io::Result<()> {
 fn load_workspace(path: &Path, root: &Path) -> Result<Workspace, String> {
     match fs::read(path) {
         Ok(bytes) => {
-            let mut w: Workspace = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+            let mut w: Workspace = match serde_json::from_slice(&bytes) {
+                Ok(w) => w,
+                Err(e) if e.is_syntax() || e.is_eof() => {
+                    return recovery::recover(path.parent().unwrap())?.ok_or_else(|| e.to_string());
+                }
+                Err(e) => return Err(e.to_string()),
+            };
             if !w.valid() {
                 return Err("Unsupported or damaged workspace. Original file left intact.".into());
             }
@@ -177,12 +185,25 @@ fn load_workspace(path: &Path, root: &Path) -> Result<Workspace, String> {
             Ok(w)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if let Some(w) = recovery::recover(path.parent().unwrap())? {
+                return Ok(w);
+            }
             let mut w = Workspace::default();
             w.edit(Edit::Project(root.display().to_string()))?;
             Ok(w)
         }
         Err(e) => Err(e.to_string()),
     }
+}
+fn lock_profile(dir: &Path) -> Result<fs::File, String> {
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("host.lock"))
+        .map_err(|e| e.to_string())?;
+    lock.try_lock()
+        .map_err(|e| format!("Cannot lock Cormac profile {}: {e}", dir.display()))?;
+    Ok(lock)
 }
 pub fn start(dir: PathBuf, root: PathBuf, scan: bool) -> Result<(Host, Local), String> {
     let mut builder = fs::DirBuilder::new();
@@ -195,13 +216,7 @@ pub fn start(dir: PathBuf, root: PathBuf, scan: bool) -> Result<(Host, Local), S
         .recursive(true)
         .create(&dir)
         .map_err(|e| e.to_string())?;
-    let lock = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dir.join("host.lock"))
-        .map_err(|e| e.to_string())?;
-    lock.try_lock()
-        .map_err(|e| format!("Cannot lock Cormac profile {}: {e}", dir.display()))?;
+    let lock = lock_profile(&dir)?;
     let workspace = load_workspace(&dir.join("workspace.json"), &root)?;
     let saved: Saved = Arc::new(Mutex::new(
         fs::read(dir.join("history.json"))
@@ -260,6 +275,7 @@ pub fn start(dir: PathBuf, root: PathBuf, scan: bool) -> Result<(Host, Local), S
         serial: 1,
         recent: VecDeque::new(),
         media_slots: Arc::new(tokio::sync::Semaphore::new(2)),
+        checkpoints: recovery::Checkpoints::default(),
         dirty: None,
     };
     let thread = std::thread::Builder::new()
@@ -321,6 +337,7 @@ struct Actor {
     serial: u64,
     recent: VecDeque<(String, Reply)>,
     media_slots: Arc<tokio::sync::Semaphore>,
+    checkpoints: recovery::Checkpoints,
     dirty: Option<Instant>,
 }
 impl Actor {
@@ -330,12 +347,21 @@ impl Actor {
     fn dirty(&mut self) {
         self.dirty.get_or_insert_with(Instant::now);
     }
-    fn flush(&mut self) {
+    fn flush(&mut self, quitting: bool) {
         if let Err(e) = save(&self.dir.join("workspace.json"), &self.state.workspace) {
             self.state.indexing = format!("Save failed: {e}");
             self.publish()
         } else {
-            self.dirty = None
+            self.dirty = None;
+            self.checkpoint(quitting);
+        }
+    }
+    fn checkpoint(&mut self, quitting: bool) {
+        if let Err(e) = self
+            .checkpoints
+            .record(&self.dir, &self.state.workspace, quitting)
+        {
+            eprintln!("Could not checkpoint workspace: {e}");
         }
     }
     fn launch(&mut self, id: Id, root: String, pane: Option<Pane>) -> Result<(), String> {
@@ -717,6 +743,8 @@ impl Actor {
     }
 
     async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Signal>, scan: bool) {
+        // An older restored layout may reuse IDs from a later terminal history.
+        self.clean();
         self.control.start(self.service.tx.clone());
         let stop = Arc::new(AtomicBool::new(false));
         for p in self.state.workspace.projects.clone() {
@@ -730,7 +758,7 @@ impl Actor {
                 }
             }
         }
-        self.flush();
+        self.flush(false);
         self.publish();
         let mut tick = tokio::time::interval(Duration::from_millis(33));
         let mut refresh = tokio::time::interval(Duration::from_secs(300));
@@ -745,7 +773,8 @@ impl Actor {
                     }
                 }
                 _=tick.tick()=>{
-                    if self.dirty.is_some_and(|t|t.elapsed()>Duration::from_millis(450)){self.flush()}
+                    if self.dirty.is_some_and(|t|t.elapsed()>Duration::from_millis(450)){self.flush(false)}
+                    if self.dirty.is_none() && self.checkpoints.due(){self.checkpoint(false)}
                     if changed{self.publish();changed=false}
                 }
                 signal=rx.recv()=>match signal{
@@ -771,7 +800,7 @@ impl Actor {
         stop.store(true, Ordering::Relaxed);
         self.agents.clear();
         self.terminals.clear();
-        self.flush();
+        self.flush(true);
         if let Err(e) = save(&self.dir.join("history.json"), &*self.saved.lock().unwrap()) {
             eprintln!("Could not save terminal history: {e}")
         }

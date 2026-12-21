@@ -16,6 +16,24 @@ export PATH="$HOME/.cargo/bin:$PATH"
 
 The script builds an ad-hoc signed development app. Pass `release` for an optimized build. You can also use `cargo run --locked -- /path/to/project`. The optional folder seeds a new profile and defaults to your home directory. Subsequent launches restore the saved workspace. Use the **+** beside the project tabs to open another folder.
 
+The Mac app and web client use the original Swift Cormac artwork. See [Mac distribution and update testing](packaging/README.md) for a local release rehearsal, Developer ID signing, notarization and Sparkle updates.
+
+### Workspace recovery
+
+Cormac saves workspace changes atomically after about half a second. It keeps up to 12 distinct checkpoints in the profile’s `backups` folder, starting at launch and at most once every five minutes during editing. It also checks for changes on normal quit. A pending checkpoint is written even when you stop editing.
+
+When `workspace.json` is missing or contains invalid JSON, the host tries the most recent valid checkpoint. An existing damaged file is copied to `pre-restore-*.json` in the profile before replacement. Incompatible versions and invalid layouts require manual review. With no valid backup, a damaged file is left intact. A new profile starts with your chosen project.
+
+List snapshots newest first and quit the host before restoring a filename from the list. Both commands honor `CORMAC_PROFILE`. Relaunch normally after restoring.
+
+```sh
+app=./Build/Cormac.app/Contents/MacOS/Cormac
+"$app" --list-backups
+"$app" --restore-backup FILENAME
+```
+
+These files contain paths, URLs, session identifiers and settings. Keep the whole profile private, including preserved originals. Checkpoints exclude terminal output, device credentials and the conversation archive. Relaunching starts fresh shells and uses the existing ACP session resume behavior. Unsaved process state cannot be recovered.
+
 ### Linux and Windows
 
 Use stable Rust with a native C/C++ toolchain. On Linux, use an X11 or XWayland session with a working graphics driver, Fontconfig, pkg-config and a desktop portal for file dialogs. On Windows, use the MSVC Rust toolchain with the Visual Studio C++ build tools and Windows SDK. The PTY runs through ConPTY. Use a recent Windows 10 or Windows 11 installation.
@@ -54,6 +72,8 @@ cargo install wasm-bindgen-cli --version 0.2.130 --locked
 ./scripts/make-app-bundle.sh dev --web
 /usr/bin/open Build/Cormac.app
 ```
+
+When Binaryen’s `wasm-opt` is available, the script optimizes both modules and checks a combined 16 MiB gzip budget. Use `CORMAC_WASM_OPT=1` to require optimization or `CORMAC_WASM_OPT=0` for faster local builds. The release script requires Binaryen.
 
 The build flag `--web` refreshes and bundles the browser client. Use `release --web` for an optimized Mac app. Without the flag the script reuses any existing `Build/Web` output. Rebuild both parts after changing shared code.
 
@@ -298,6 +318,10 @@ Each live terminal has a headless Rio parser on the host. Keep `rio-vt` in sync 
 The authenticated `/v1/browser/{pane}` socket carries browser input and frames separately from workspace traffic. The host checks that the ID still belongs to a browser pane. [`crates/core/src/browser.rs`](crates/core/src/browser.rs) defines typed browser input and output. [`remote/chromium.rs`](crates/host/src/remote/chromium.rs) operates on asynchronous byte streams. The Unix and Windows launchers own process discovery, private pipes and cleanup. The Linux and Windows desktop plugin uses an in-process channel. No listener or web client is required for a native browser card.
 
 The `panes` example uses a temporary profile. Run `cargo run --example panes -- /absolute/path/to/output` for the Files and image panes, or `cargo run --features portable --example panes -- /absolute/path/to/output --browser` to capture a loopback sample page beside an SVG.
+
+Run `./scripts/test-visual.sh` on macOS with ImageMagick 7 and a graphical session. The minimap fixture captures a fixed 1320 × 840 render target for all projects, a pending selection and the current project. Blank and duplicate captures fail. The comparison permits a 4% channel difference and up to 0.1% changed pixels for cursor blinking. Review the images and difference masks in `Build/visual/run.*` before intentionally updating the three reference PNGs in `tests/visual`.
+
+Run `cargo run --locked --release -p cormac-core --example workload` for a repeatable profile of 96 cards across eight projects. It simulates 48 agents with 100 transcript lines each, validates 500 streamed updates and reports snapshot clone, JSON round-trip and delta timings. These measurements cover the shared state and protocol code. They exclude GPU rendering, provider latency, PTYs and network time.
 
 The integration suite uses Python 3 for a local ACP fixture, Git with a disposable bare remote, real PTYs and an ephemeral loopback socket. It does not need a provider account. Select packages explicitly when formatting so Cargo leaves the sibling checkout alone.
 

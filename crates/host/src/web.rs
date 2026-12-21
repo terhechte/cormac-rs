@@ -127,6 +127,15 @@ impl Service {
                 get(|| async { Html(include_str!("../../web/static/index.html")) }),
             )
             .route(
+                "/icon.png",
+                get(|| async {
+                    (
+                        [("content-type", "image/png")],
+                        include_bytes!("../../web/static/icon.png").as_slice(),
+                    )
+                }),
+            )
+            .route(
                 "/boot.js",
                 get(|| async {
                     (

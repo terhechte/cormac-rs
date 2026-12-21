@@ -65,6 +65,21 @@ fn launch() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
         match arg.to_str() {
+            Some("--list-backups") if root.is_none() && web.is_none() && args.len() == 0 => {
+                for file in cormac_host::backups(&dir)? {
+                    println!("{file}");
+                }
+                return Ok(());
+            }
+            Some("--restore-backup") if root.is_none() && web.is_none() => {
+                let name = args
+                    .next()
+                    .ok_or("Expected a filename from --list-backups")?;
+                if args.next().is_some() {
+                    return Err("Expected one backup filename".into());
+                }
+                return cormac_host::restore(&dir, name.to_str().ok_or("Invalid backup filename")?);
+            }
             Some("--web") => web = Some(0),
             Some("--web-port") => {
                 web = Some(
@@ -75,7 +90,7 @@ fn launch() -> Result<(), String> {
             }
             Some("--help" | "-h") => {
                 println!(
-                    "Usage: Cormac [--web | --web-port PORT] [PROJECT]\n       Cormac --ctl help\nWeb access is loopback-only. Treat the printed private link like a password."
+                    "Usage: Cormac [--web | --web-port PORT] [PROJECT]\n       Cormac --ctl help\n       Cormac --list-backups\n       Cormac --restore-backup FILENAME\nWeb access is loopback-only. Treat the printed private link like a password."
                 );
                 return Ok(());
             }

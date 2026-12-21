@@ -17,8 +17,21 @@ if [ "$#" -gt 0 ]; then
     ./scripts/build-web.sh
 fi
 cargo build --locked --profile "$profile" -p Cormac
-out="Build/Cormac.app/Contents"
+version=$(awk '/^\[package\]$/ {pkg=1} pkg && /^version = / {gsub(/"/,"",$3);print $3;exit}' Cargo.toml)
+stage=$(mktemp -d Build/bundle.XXXXXX)
+trap 'rm -rf "$stage"' EXIT
+out="$stage/Cormac.app/Contents"
 mkdir -p "$out/MacOS" "$out/Resources"
+icons="$stage/Cormac.iconset"
+mkdir "$icons"
+for size in 16 32 128 256 512; do
+    for scale in 1 2; do
+        suffix=""
+        if [ "$scale" = 2 ]; then suffix="@2x"; fi
+        sips -Z "$((size * scale))" packaging/Cormac.png --out "$icons/icon_${size}x$size$suffix.png" >/dev/null
+    done
+done
+iconutil -c icns "$icons" -o "$out/Resources/Cormac.icns"
 cp crates/history/NOTICE.md "$out/Resources/"
 if [ -f Build/Web/cormac_bg.wasm.gz ] && [ -f Build/Web/link_bg.wasm.gz ]; then
     mkdir -p "$out/Resources/Web"
@@ -28,7 +41,7 @@ if [ -f Build/Web/cormac_bg.wasm.gz ] && [ -f Build/Web/link_bg.wasm.gz ]; then
 fi
 cp "${CARGO_TARGET_DIR:-target}/$folder/Cormac" "$out/MacOS/Cormac.next"
 mv "$out/MacOS/Cormac.next" "$out/MacOS/Cormac"
-cat > "$out/Info.plist" <<'PLIST'
+cat > "$out/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -36,7 +49,8 @@ cat > "$out/Info.plist" <<'PLIST'
 <key>CFBundleExecutable</key><string>Cormac</string>
 <key>CFBundleIdentifier</key><string>com.terhechte.CormacRust</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.1.0</string>
+<key>CFBundleShortVersionString</key><string>$version</string>
+<key>CFBundleIconFile</key><string>Cormac.icns</string>
 <key>CFBundleVersion</key><string>1</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSAppTransportSecurity</key><dict>
@@ -44,6 +58,12 @@ cat > "$out/Info.plist" <<'PLIST'
 </dict>
 </dict></plist>
 PLIST
-codesign --force --sign - Build/Cormac.app
-codesign --verify Build/Cormac.app
+codesign --force --sign - "$stage/Cormac.app"
+codesign --verify --strict "$stage/Cormac.app"
+# Replace the bundle as a unit so old web assets or frameworks never leak into a build.
+if [ -e Build/Cormac.app ]; then mv Build/Cormac.app "$stage/previous.app"; fi
+if ! mv "$stage/Cormac.app" Build/Cormac.app; then
+    if [ -e "$stage/previous.app" ]; then mv "$stage/previous.app" Build/Cormac.app; fi
+    exit 1
+fi
 printf '%s\n' "$PWD/Build/Cormac.app"

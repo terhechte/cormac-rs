@@ -8,6 +8,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 
 thread_local! {
+    static UPDATER: RefCell<Option<Retained<NSObject>>> = const {RefCell::new(None)};
     static TARGET:RefCell<Option<Retained<MenuTarget>>>=const {RefCell::new(None)};
     static QUEUE:RefCell<VecDeque<isize>>=const {RefCell::new(VecDeque::new())};
 }
@@ -25,6 +26,52 @@ define_class!(
     }
 );
 
+// Development builds have no update framework or feed. Only load Sparkle from
+// the signed application bundle, never from a profile or the working directory.
+fn updates(menu: &NSMenu, marker: MainThreadMarker) {
+    use objc2::rc::Allocated;
+    use objc2_foundation::NSBundle;
+    let app = NSBundle::mainBundle();
+    if app
+        .objectForInfoDictionaryKey(&NSString::from_str("SUFeedURL"))
+        .is_none()
+    {
+        return;
+    }
+    let Some(path) = app.privateFrameworksPath() else {
+        return;
+    };
+    let path = NSString::from_str(&format!("{path}/Sparkle.framework"));
+    let Some(bundle) = NSBundle::bundleWithPath(&path) else {
+        return;
+    };
+    // SAFETY: Mac release packaging verifies the pinned Sparkle 2 framework,
+    // which defines this NSObject subclass and its nullable delegate parameters.
+    // The main-thread token and retained target cover the lifetime of the menu.
+    let controller: Retained<NSObject> = unsafe {
+        if let Err(e) = bundle.loadAndReturnError() {
+            eprintln!("Could not load Sparkle: {e:?}");
+            return;
+        }
+        let Some(class) = bundle.classNamed(&NSString::from_str("SPUStandardUpdaterController"))
+        else {
+            return;
+        };
+        let alloc: Allocated<NSObject> = msg_send![class, alloc];
+        let none = None::<&NSObject>;
+        msg_send![alloc, initWithUpdaterDelegate: none, userDriverDelegate: none]
+    };
+    let entry = NSMenuItem::new(marker);
+    entry.setTitle(&NSString::from_str("Check for Updates…"));
+    // SAFETY: SPUStandardUpdaterController implements the checkForUpdates: action.
+    unsafe {
+        entry.setTarget(Some(&controller));
+        entry.setAction(Some(sel!(checkForUpdates:)));
+    }
+    menu.insertItem_atIndex(&entry, menu.numberOfItems().min(1));
+    UPDATER.with_borrow_mut(|value| *value = Some(controller));
+}
+
 fn install(app: &NSApplication, marker: MainThreadMarker) {
     let Some(bar) = app.mainMenu() else { return };
     // SAFETY: Standard NSObject initializer. The thread-local strong reference
@@ -39,6 +86,7 @@ fn install(app: &NSApplication, marker: MainThreadMarker) {
         }
     };
     if let Some(menu) = bar.itemAtIndex(0).and_then(|i| i.submenu()) {
+        updates(&menu, marker);
         for item in menu.itemArray().iter() {
             if item.action() == Some(sel!(terminate:)) {
                 connect(&item, -1);
