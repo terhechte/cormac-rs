@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Cormac — Your tools, side by side.</title>
+    <meta
+      name="description"
+      content="Keep your terminal, coding agents, files, and browser together in a scrollable workspace. See the change while your agent makes it."
+    />
+    <meta name="theme-color" content="#ffffff" />
+    <link rel="icon" href="media/icon.png" />
+    <link rel="preload" href="media/inter.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="styles.css" />
+    <script defer src="site.js"></script>
+  </head>
+  <body>
+    <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <symbol id="apple" viewBox="0 0 24 24">
+        <path
+          fill="currentColor"
+          stroke="none"
+          d="M17.1 12.8c0-2.9 2.4-4.3 2.5-4.4a5.4 5.4 0 0 0-4.3-2.3c-1.8-.2-3.5 1-4.4 1-.9 0-2.3-1-3.8-.9A5.7 5.7 0 0 0 2.3 9c-2.1 3.6-.5 9 1.5 11.9 1 1.3 2.1 2.8 3.6 2.7 1.4 0 2-1 3.8-1 1.8 0 2.3 1 3.9 1 1.6-.1 2.6-1.4 3.5-2.8a12 12 0 0 0 1.6-3.4 5.1 5.1 0 0 1-3.1-4.6ZM14.3 4.3A5.4 5.4 0 0 0 15.6.4a5.6 5.6 0 0 0-3.7 1.9 5.2 5.2 0 0 0-1.4 3.8 4.6 4.6 0 0 0 3.8-1.8Z"
+        />
+      </symbol>
+      <symbol id="download-icon" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4" /></symbol>
+      <symbol id="play" viewBox="0 0 24 24">
+        <path
+          fill="currentColor"
+          stroke="none"
+          d="M6 4.6a1.6 1.6 0 0 1 2.4-1.4l12.1 7.4a1.6 1.6 0 0 1 0 2.8L8.4 20.8A1.6 1.6 0 0 1 6 19.4Z"
+        />
+      </symbol>
+      <symbol id="expand" viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M9 20H4v-5m11 5h5v-5" /></symbol>
+      <symbol id="panes" viewBox="0 0 24 24">
+        <rect x="2" y="4" width="20" height="16" rx="3" />
+        <path d="M9 4v16m0-8h13" />
+      </symbol>
+      <symbol id="spark" viewBox="0 0 24 24">
+        <path
+          d="M10 3c1.7 6.8 2.2 7.3 9 9-6.8 1.7-7.3 2.2-9 9-1.7-6.8-2.2-7.3-9-9 6.8-1.7 7.3-2.2 9-9ZM19 2v5m-2.5-2.5h5"
+        />
+      </symbol>
+      <symbol id="grid" viewBox="0 0 24 24">
+        <rect x="3" y="3" width="7" height="7" rx="1.5" />
+        <rect x="14" y="3" width="7" height="7" rx="1.5" />
+        <rect x="3" y="14" width="7" height="7" rx="1.5" />
+        <rect x="14" y="14" width="7" height="7" rx="1.5" />
+      </symbol>
+      <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6" /></symbol>
+    </svg>
+    <header id="top" class="wrap">
+      <a class="brand" href="#top">
+        <img src="media/icon.png" width="44" height="44" alt="" />
+        Cormac
+      </a>
+      <nav id="navigation" aria-label="Main">
+        <a href="#features">Features</a>
+        <a href="#shortcuts">Shortcuts</a>
+        <a href="#faq">FAQ</a>
+      </nav>
+      <a class="button small" href="#download">
+        Download
+        <svg aria-hidden="true"><use href="#download-icon" /></svg>
+      </a>
+      <button class="menu" aria-label="Toggle navigation" aria-controls="navigation" aria-expanded="false">
+        <span></span>
+        <span></span>
+      </button>
+    </header>
+    <main>
+      <section class="hero" aria-labelledby="headline">
+        <canvas id="waves" aria-hidden="true"></canvas>
+        <div class="intro">
+          <h1 id="headline">
+            Your tools,
+            <em>side by side.</em>
+          </h1>
+          <p>Cormac brings your terminal, coding agents, and browser together in one scrollable workspace.</p>
+          <div class="actions">
+            <a
+              class="button primary"
+              href="downloads/Cormac-0.1.0-arm64.zip"
+              download
+              title="Cormac 0.1.0 for Apple silicon · 77 MB"
+            >
+              <svg aria-hidden="true"><use href="#apple" /></svg>
+              Download for Mac
+            </a>
+            <button class="button" data-video="workspace">
+              <svg aria-hidden="true"><use href="#play" /></svg>
+              Watch demo
+            </button>
+          </div>
+        </div>
+        <button class="showcase" data-image="workspace" aria-label="Enlarge the Cormac workspace screenshot">
+          <img
+            src="media/workspace.webp"
+            width="2640"
+            height="1680"
+            alt="The Pulse project in Cormac with a test run, the agent’s file edits and a live dashboard side by side."
+            fetchpriority="high"
+          />
+          <span class="zoom">
+            <svg aria-hidden="true"><use href="#expand" /></svg>
+          </span>
+        </button>
+      </section>
+      <section class="wrap section" id="features">
+        <div class="eyebrow">The workspace</div>
+        <h2>From prompt to preview.</h2>
+        <div class="tour">
+          <div class="choices">
+            <details name="features" open>
+              <summary>
+                <svg aria-hidden="true"><use href="#panes" /></svg>
+                Make room as you go
+              </summary>
+              <p>
+                Start a server in one card. Open localhost in the next. Split a terminal to run tests, or
+                slide across to browse the files without covering your work.
+              </p>
+              <button class="text-button" data-video="workspace">
+                <svg aria-hidden="true"><use href="#play" /></svg>
+                Watch the workspace tour
+              </button>
+            </details>
+            <details name="features">
+              <summary>
+                <svg aria-hidden="true"><use href="#spark" /></svg>
+                See what your agent did
+              </summary>
+              <p>
+                Give an agent the file you’re working on. Expand its steps to inspect edits, check tool
+                results, and review permission requests right beside your preview.
+              </p>
+              <button class="text-button" data-video="agent">
+                <svg aria-hidden="true"><use href="#play" /></svg>
+                Watch an agent review
+              </button>
+            </details>
+            <details name="features">
+              <summary>
+                <svg aria-hidden="true"><use href="#grid" /></svg>
+                Jump between projects
+              </summary>
+              <p>
+                Open the minimap to see every project and pane. Pick a project number and a card letter to go
+                straight to it, even when it’s offscreen.
+              </p>
+              <button class="text-button" data-image="minimap">
+                <svg aria-hidden="true"><use href="#expand" /></svg>
+                Enlarge the minimap
+              </button>
+            </details>
+          </div>
+          <div class="stage">
+            <button data-image="files" aria-label="Enlarge the browser and Files cards">
+              <img
+                src="media/files.webp"
+                loading="lazy"
+                alt="A live dashboard beside the Pulse project folder in Cormac."
+              />
+            </button>
+            <button data-image="agent" aria-label="Enlarge the agent conversation" hidden>
+              <img
+                src="media/agent.webp"
+                loading="lazy"
+                alt="The coding agent’s activity expanded to show each file it read or changed."
+              />
+            </button>
+            <button data-image="minimap" aria-label="Enlarge the project minimap" hidden>
+              <img
+                src="media/minimap.webp"
+                loading="lazy"
+                alt="The minimap with cards labeled by letter across three numbered projects."
+              />
+            </button>
+          </div>
+        </div>
+      </section>
+      <section id="shortcuts" class="wrap section">
+        <div>
+          <div class="eyebrow">Keyboard shortcuts</div>
+          <h2>
+            Keep your hands
+            <br />
+            on the keys.
+          </h2>
+          <div class="switch" role="group" aria-label="Platform">
+            <button aria-pressed="true" data-platform="mac">macOS</button>
+            <button aria-pressed="false" data-platform="pc">Windows &amp; Linux</button>
+          </div>
+          <dl id="keys"></dl>
+        </div>
+        <button class="palette" data-image="commands" aria-label="Enlarge the command palette">
+          <img
+            loading="lazy"
+            src="media/commands.webp"
+            width="1100"
+            height="1166"
+            alt="Cormac’s command palette on macOS, including shortcuts to create new cards and projects."
+          />
+        </button>
+      </section>
+      <section id="faq" class="section wrap">
+        <div>
+          <div class="eyebrow">FAQ</div>
+          <h2>Good to know.</h2>
+        </div>
+        <div class="questions">
+          <details>
+            <summary>Which coding agents can I use?</summary>
+            <p>
+              Cormac supports the Agent Client Protocol (ACP). It includes profiles for Codex, Claude Code,
+              and OpenCode. Install the matching adapter and sign in with your provider, or add a custom ACP
+              command in Settings.
+            </p>
+          </details>
+          <details>
+            <summary>Can I find a conversation from another project?</summary>
+            <p>
+              Yes. Search sessions by keyword, project, date, or agent. Try
+              <code>agent:codex project:Pulse</code>
+              . Cormac can also index supported provider logs on your machine. Imported conversations are
+              read-only.
+            </p>
+          </details>
+          <details>
+            <summary>What happens when I close the window?</summary>
+            <p>
+              On Mac, closing the window leaves shells and agents running. On Windows and Linux, minimize the
+              window to keep them running. Quitting ends those processes. Cormac saves the layout, launches
+              fresh shells, and tries to resume supported agent sessions when you return.
+            </p>
+          </details>
+          <details>
+            <summary>Can I use Cormac from my phone?</summary>
+            <p>
+              Yes. Keep the host awake and pair a device through Remote Devices. The web client needs a WebGPU
+              browser and shows one card at a time on a phone. Remote access starts off. Only pair devices you
+              trust with full access to your shell and files.
+            </p>
+          </details>
+          <details>
+            <summary>Does Cormac run on Windows and Linux?</summary>
+            <p>
+              Yes. The download here is for Apple silicon Macs. Windows and Linux currently require building
+              from the Rust source with the matching hyperUI checkout alongside it.
+            </p>
+          </details>
+        </div>
+      </section>
+      <section id="download">
+        <img src="media/icon.png" width="86" height="86" alt="" />
+        <h2>Get Cormac.</h2>
+        <a
+          class="button primary"
+          href="downloads/Cormac-0.1.0-arm64.zip"
+          download
+          title="Cormac 0.1.0 for Apple silicon · 77 MB"
+        >
+          <svg aria-hidden="true"><use href="#apple" /></svg>
+          Download for Mac
+        </a>
+        <p>Version 0.1.0 &nbsp;·&nbsp; Apple silicon &nbsp;·&nbsp; 77 MB</p>
+      </section>
+    </main>
+    <footer class="wrap">
+      <a class="brand" href="#top">
+        <img src="media/icon.png" width="34" height="34" alt="" />
+        Cormac
+      </a>
+      <a href="#top">Back to top ↑</a>
+    </footer>
+    <dialog aria-labelledby="media-title">
+      <div class="dialog-top">
+        <h3 id="media-title"></h3>
+        <button class="close" aria-label="Close preview">
+          <svg aria-hidden="true"><use href="#close" /></svg>
+        </button>
+      </div>
+      <div class="viewer"></div>
+      <p class="cue" hidden></p>
+      <div class="chapters">
+        <button data-video="workspace">01 &nbsp; Workspace</button>
+        <button data-video="agent">02 &nbsp; Agent review</button>
+      </div>
+    </dialog>
+  </body>
+</html>
