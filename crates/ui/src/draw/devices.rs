@@ -1,7 +1,7 @@
 //! Native-only pairing and approval. No invite or management actions enter
 //! the shared snapshot, web UI or browser command palette.
 use super::*;
-use cormac_core::DeviceAction as D;
+use cormac_core::{DeviceAction as D, PairingDecision as Decision};
 use qrcode::{Color as Module, QrCode};
 
 fn qr(value: &str) -> Option<Image> {
@@ -132,22 +132,31 @@ pub(super) fn draw(c: &mut Canvas, v: &mut View) {
             true,
         );
         c.label(
-            rect(left, bottom - 34., 170., 34.),
-            format!("Expires in {} s", d.seconds),
+            rect(left, top + 161., w - 48., 24.),
+            format!(
+                "Allow once ends on disconnect. Request expires in {} s.",
+                d.seconds
+            ),
             Tok::Text2,
             12.,
             false,
         );
         c.button(
-            rect(right - 244., bottom - 34., 102., 34.),
+            rect(right - 324., bottom - 34., 76., 34.),
             "Deny",
-            Device(D::Decide(p.request.clone(), false)),
+            Device(D::Decide(p.request.clone(), Decision::Deny)),
             false,
         );
         c.button(
-            rect(right - 132., bottom - 34., 132., 34.),
-            "Approve device",
-            Device(D::Decide(p.request.clone(), true)),
+            rect(right - 238., bottom - 34., 118., 34.),
+            "Remember",
+            Device(D::Decide(p.request.clone(), Decision::Remember)),
+            false,
+        );
+        c.button(
+            rect(right - 110., bottom - 34., 110., 34.),
+            "Allow once",
+            Device(D::Decide(p.request.clone(), Decision::Once)),
             true,
         );
     } else if d.invite.is_some() {
@@ -318,7 +327,13 @@ pub(super) fn draw(c: &mut Canvas, v: &mut View) {
                 rect(right - 257., ty, 158., 40.),
                 format!(
                     "{}  ·  {}",
-                    if t.connected { "Online" } else { "Offline" },
+                    if t.temporary {
+                        "Once"
+                    } else if t.connected {
+                        "Online"
+                    } else {
+                        "Offline"
+                    },
                     short(&t.id, 9)
                 ),
                 Tok::Text2,

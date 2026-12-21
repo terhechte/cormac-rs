@@ -5,7 +5,7 @@ use std::{
     io::{Error, Result},
     os::unix::net::UnixStream as Socket,
     path::PathBuf,
-    process::{Child, Command, Stdio},
+    process::{Child, Stdio},
 };
 use tokio::net::UnixStream;
 
@@ -57,7 +57,7 @@ pub(super) fn spawn(profile: super::Profile) -> Result<(Process, UnixStream, Uni
     output.set_nonblocking(true)?;
     let input = UnixStream::from_std(input)?;
     let output = UnixStream::from_std(output)?;
-    let mut command = Command::new(program);
+    let mut command = super::browser_command(program);
     command
         .args([
             "--headless",

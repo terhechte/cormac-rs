@@ -29,6 +29,20 @@ use std::{
 use tokio::sync::{mpsc, oneshot, watch};
 pub use web::WebServer;
 
+/// Existing profile entries can come from backups or a custom CORMAC_PROFILE.
+/// Never change permissions on user-selected paths implicitly.
+#[cfg(unix)]
+fn check_owner(meta: &fs::Metadata, forbidden: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: geteuid has no arguments or preconditions.
+    if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & forbidden != 0 {
+        return Err(std::io::Error::other(
+            "Unsafe Cormac profile permissions. Check ownership and restrict access to your account.",
+        ));
+    }
+    Ok(())
+}
+
 type Shells = Arc<Mutex<HashMap<Id, NetworkShell>>>;
 type Saved = Arc<Mutex<BTreeMap<Id, String>>>;
 enum Signal {

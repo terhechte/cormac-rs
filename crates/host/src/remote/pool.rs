@@ -9,7 +9,13 @@ pub(super) enum Profile {
 impl Profile {
     fn open(root: &Path, name: Option<&str>) -> io::Result<Self> {
         let Some(name) = name.filter(|s| *s != "temporary") else {
-            return tempfile::Builder::new()
+            let mut builder = tempfile::Builder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                builder.permissions(fs::Permissions::from_mode(0o700));
+            }
+            return builder
                 .prefix("cormac-browser-")
                 .tempdir()
                 .map(Self::Temporary);
@@ -18,6 +24,8 @@ impl Profile {
             return Err(Error::other("Invalid Host profile"));
         }
         let mut path = root.to_path_buf();
+        #[cfg(unix)]
+        check_owner(&fs::metadata(root)?, 0o022)?;
         for part in ["browser-profiles", &format!("profile-{name}")] {
             path.push(part);
             let mut builder = fs::DirBuilder::new();
@@ -32,7 +40,10 @@ impl Profile {
             {
                 return Err(e);
             }
-            if !fs::symlink_metadata(&path)?.file_type().is_dir() {
+            let meta = fs::symlink_metadata(&path)?;
+            #[cfg(unix)]
+            check_owner(&meta, 0o077)?;
+            if !meta.file_type().is_dir() {
                 return Err(Error::other("Invalid Host profile folder"));
             }
         }
@@ -254,5 +265,28 @@ impl Actor {
         let permit = tx.try_reserve().map_err(|_| "Browser busy. Try again.")?;
         permit.send(Work::Local(op, reply.take().unwrap()));
         Ok(())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod profile_tests {
+    use super::*;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[test]
+    fn private_profiles_reject_shared_directories_and_symlinks() {
+        let root = tempfile::tempdir().unwrap();
+        for name in [None, Some("work")] {
+            let profile = Profile::open(root.path(), name).unwrap();
+            assert_eq!(
+                profile.path().metadata().unwrap().permissions().mode() & 0o077,
+                0
+            );
+        }
+        let parent = root.path().join("browser-profiles");
+        symlink(parent.join("profile-work"), parent.join("profile-alias")).unwrap();
+        assert!(Profile::open(root.path(), Some("alias")).is_err());
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(Profile::open(root.path(), Some("work")).is_err());
     }
 }

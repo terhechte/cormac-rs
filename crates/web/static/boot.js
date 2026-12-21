@@ -88,6 +88,7 @@ globalThis.Cormac = {
         delay = 500;
         if (checkConnection) monitor = heartbeat(socket, () => {
             reset();
+            if (sessionEnded()) return;
             show("The host stopped responding. Reconnecting…");
             retry = setTimeout(connect, delay);
         });
@@ -100,8 +101,18 @@ globalThis.Cormac = {
     incompatible() { fail("The host and web client are incompatible. Rebuild the web client and open a fresh link."); },
 };
 
+function sessionEnded() {
+    if (!remote?.temporary) return false;
+    remote = null;
+    show("One-time access ended. Pair again on the host to reconnect.", false, false);
+    cancel.textContent = "Back to devices";
+    cancel.hidden = false;
+    return true;
+}
+
 function connect() {
     reset();
+    if (sessionEnded()) return;
     show("Connecting to the host…");
     const ws = openSocket();
     socket = ws;
@@ -121,6 +132,7 @@ function connect() {
     ws.onclose = ({ code }) => {
         if (socket !== ws) return;
         reset();
+        if (sessionEnded()) return;
         if (code === 1008) {
             key = "";
             if (remote) {

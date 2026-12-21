@@ -22,16 +22,13 @@ stage=$(mktemp -d Build/bundle.XXXXXX)
 trap 'rm -rf "$stage"' EXIT
 out="$stage/Cormac.app/Contents"
 mkdir -p "$out/MacOS" "$out/Resources"
-icons="$stage/Cormac.iconset"
-mkdir "$icons"
-for size in 16 32 128 256 512; do
-    for scale in 1 2; do
-        suffix=""
-        if [ "$scale" = 2 ]; then suffix="@2x"; fi
-        sips -Z "$((size * scale))" packaging/Cormac.png --out "$icons/icon_${size}x$size$suffix.png" >/dev/null
-    done
-done
-iconutil -c icns "$icons" -o "$out/Resources/Cormac.icns"
+# Xcode compiles the original Icon Composer layers and the legacy fallback.
+xcrun actool --compile "$out/Resources" --platform macosx --target-device mac \
+    --minimum-deployment-target 12.0 --app-icon new-icon \
+    --output-format human-readable-text --output-partial-info-plist "$stage/icon.plist" \
+    packaging/new-icon.icon
+test -s "$out/Resources/Assets.car"
+test -s "$out/Resources/new-icon.icns"
 cp crates/history/NOTICE.md "$out/Resources/"
 if [ -f Build/Web/cormac_bg.wasm.gz ] && [ -f Build/Web/link_bg.wasm.gz ]; then
     mkdir -p "$out/Resources/Web"
@@ -50,7 +47,6 @@ cat > "$out/Info.plist" <<PLIST
 <key>CFBundleIdentifier</key><string>com.terhechte.CormacRust</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>$version</string>
-<key>CFBundleIconFile</key><string>Cormac.icns</string>
 <key>CFBundleVersion</key><string>1</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSAppTransportSecurity</key><dict>
@@ -58,6 +54,7 @@ cat > "$out/Info.plist" <<PLIST
 </dict>
 </dict></plist>
 PLIST
+/usr/libexec/PlistBuddy -c "Merge $stage/icon.plist" "$out/Info.plist"
 codesign --force --sign - "$stage/Cormac.app"
 codesign --verify --strict "$stage/Cormac.app"
 # Replace the bundle as a unit so old web assets or frameworks never leak into a build.

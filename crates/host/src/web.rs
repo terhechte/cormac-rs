@@ -80,7 +80,20 @@ impl WebAccess for Local {
             }
             DeviceAction::Disable => self.devices = None,
             action => match &self.devices {
-                Some(server) => server.act(action)?,
+                Some(server) => {
+                    let revoke = matches!(action, DeviceAction::Revoke(_));
+                    if let Err(error) = server.act(action) {
+                        if revoke {
+                            // A failed write leaves the old key on disk. Do not let
+                            // the disconnected peer immediately reconnect with it.
+                            self.devices = None;
+                            return Err(format!(
+                                "Remote stopped. Retry revocation before enabling it again. {error}"
+                            ));
+                        }
+                        return Err(error);
+                    }
+                }
                 None => devices::offline_action(&self.profile, action)?,
             },
         }
@@ -230,15 +243,19 @@ async fn secure(State(state): State<Browser>, req: Request, next: Next) -> Respo
         return StatusCode::FORBIDDEN.into_response();
     }
     let mut res = next.run(req).await;
-    let policy = format!(
-        "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://{} https://dns.iroh.link https://*.relay.n0.iroh.link wss://*.relay.n0.iroh.link wss://*.relay.n0.iroh.link. https://*.relay.n0.iroh.link.; img-src 'self' data: blob:; frame-src http: https:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
-        state.authority
+    let policy = include_str!("../../web/static/policy.txt").trim().replace(
+        "connect-src 'self'",
+        &format!("connect-src 'self' ws://{}", state.authority),
     );
     res.headers_mut()
         .insert("content-security-policy", policy.parse().unwrap());
     for (name, value) in [
         ("cache-control", "no-store"),
         ("referrer-policy", "no-referrer"),
+        (
+            "permissions-policy",
+            "camera=(self), microphone=(), geolocation=()",
+        ),
         ("x-content-type-options", "nosniff"),
         ("cross-origin-resource-policy", "same-origin"),
     ] {

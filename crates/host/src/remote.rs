@@ -5,6 +5,20 @@ use super::*;
 use axum::extract::ws::Message;
 use tokio::time::timeout;
 
+fn browser_command(program: PathBuf) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    for (key, _) in std::env::vars_os() {
+        if key
+            .to_string_lossy()
+            .to_ascii_uppercase()
+            .starts_with("CORMAC_")
+        {
+            command.env_remove(key);
+        }
+    }
+    command
+}
+
 mod chromium;
 #[cfg(unix)]
 mod unix;

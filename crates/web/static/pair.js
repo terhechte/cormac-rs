@@ -104,9 +104,11 @@ export class Remote {
         const module = await transport();
         return module.dial(this.device.host, this.device.seed);
     }
-    async accepted() {
+    async accepted(temporary) {
+        this.temporary = temporary;
         if (!this.invite) return;
         this.invite = undefined;
+        if (temporary) return;
         try {
             await devices("readwrite", store => store.put(this.device));
         } catch {
@@ -157,9 +159,9 @@ class Stream {
                 answer = await reader.read();
             }
             if (this.readyState === WebSocket.CLOSED) return;
-            if (answer !== "ok") return this.close(1008);
+            if (answer !== "ok" && (answer !== "once" || this.pane || !remote.invite)) return this.close(1008);
             clearTimeout(this.timer);
-            if (!this.pane) await remote.accepted();
+            if (!this.pane) await remote.accepted(answer === "once");
             if (this.readyState === WebSocket.CLOSED) return;
             this.readyState = WebSocket.OPEN;
             this.onopen?.();

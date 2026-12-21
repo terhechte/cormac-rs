@@ -2777,6 +2777,7 @@ dependencies = [
  "hyperui",
  "image",
  "iroh",
+ "libc",
  "n0-error",
  "objc2-core-foundation",
  "objc2-core-graphics",

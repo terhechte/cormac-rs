@@ -8,7 +8,7 @@ use std::{
         process::CommandExt,
     },
     path::PathBuf,
-    process::{Child, Command, Stdio},
+    process::{Child, Stdio},
 };
 use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
 
@@ -56,7 +56,7 @@ pub(super) fn spawn(
     let program = executable()?;
     let (read, input) = std::io::pipe()?;
     let (output, write) = std::io::pipe()?;
-    let mut command = Command::new(program);
+    let mut command = super::browser_command(program);
     command
         .creation_flags(0x08000000) // CREATE_NO_WINDOW
         .args([

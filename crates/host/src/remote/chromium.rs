@@ -77,6 +77,10 @@ impl<W: AsyncWrite + Unpin, R: AsyncRead + Unpin> Renderer<W, R> {
     }
 
     async fn start(&mut self) -> Result<()> {
+        // Apply the policy to the entire browser context before any navigation.
+        self.call("Browser.setDownloadBehavior", json!({"behavior":"deny"}))
+            .await
+            .map_err(|_| Error::other("Chromium could not disable downloads."))?;
         let targets = self.call("Target.getTargets", json!({})).await?;
         let page = targets["targetInfos"].as_array().and_then(|list| {
             list.iter()
@@ -102,8 +106,6 @@ impl<W: AsyncWrite + Unpin, R: AsyncRead + Unpin> Renderer<W, R> {
                 .into(),
         );
         self.call("Page.enable", json!({})).await?;
-        self.send("Page.setDownloadBehavior", json!({"behavior":"deny"}))
-            .await?;
         self.send(
             "Emulation.setFocusEmulationEnabled",
             json!({"enabled":true}),

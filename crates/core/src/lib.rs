@@ -1124,6 +1124,13 @@ pub struct TrustedDevice {
     pub id: String,
     pub name: String,
     pub connected: bool,
+    pub temporary: bool,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PairingDecision {
+    Deny,
+    Once,
+    Remember,
 }
 #[derive(Clone, Debug)]
 pub enum DeviceAction {
@@ -1131,7 +1138,7 @@ pub enum DeviceAction {
     Disable,
     Invite,
     Cancel,
-    Decide(String, bool),
+    Decide(String, PairingDecision),
     Revoke(String),
     SetUrl(String),
 }

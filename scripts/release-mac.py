@@ -9,18 +9,17 @@ import plistlib
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from urllib.parse import urlsplit
 import xml.etree.ElementTree as ET
 
-ROOT = Path(__file__).resolve().parents[1]
+sys.dont_write_bytecode = True
+from mac_sign import ROOT, archive, notarize, notary_profile, run, sign, signing_identity
+
 BUILD = ROOT / "Build"
 SDK = "Sparkle-2.11.0.tar.xz"
 SHA = "34940e60a4f8a0b1c3bcbb8a6ecc15a0708b55d0b667e9a3bfc732df354bb89e"
-
-
-def run(*args, **kwargs):
-    return subprocess.run(args, check=True, **kwargs)
 
 
 def digest(path):
@@ -45,37 +44,81 @@ def sdk(folder):
     run("tar", "-xf", archive, "-C", folder)
 
 
-def archive(app, path):
-    run("ditto", "-c", "-k", "--keepParent", app, path)
+def update_url(base):
+    try:
+        url = urlsplit(base)
+        _ = url.port
+        return (url.scheme == "https" and bool(url.hostname) and url.username is None
+                and url.password is None and not any(c in base for c in "?#" + chr(92))
+                and all(32 < ord(c) < 127 for c in base) and base.endswith("/"))
+    except ValueError:
+        return False
+
+
+def verify_feed(feed, package, info, base, signer, key_args, secret):
+    path = feed / "appcast.xml"
+    xml = ET.parse(path)
+    ns = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"
+    items = xml.findall("./channel/item")
+    expected = {"version": info["CFBundleVersion"],
+                "shortVersionString": info["CFBundleShortVersionString"],
+                "minimumSystemVersion": info["LSMinimumSystemVersion"]}
+    if (len(items) != 1 or len(items[0].findall("enclosure")) != 1
+            or xml.findtext("./channel/" + ns + "bundleIdentifier") != info["CFBundleIdentifier"]
+            or any(items[0].findtext(ns + k) != v for k, v in expected.items())):
+        raise SystemExit("Sparkle feed does not match the application")
+    item = items[0].find("enclosure")
+    signature = item.get(ns + "edSignature")
+    if (item.get("url") != base + package.name or not signature
+            or item.get("length") != str(package.stat().st_size)):
+        raise SystemExit("Sparkle enclosure does not match the archive")
+    run(signer, "--verify", *key_args, path, input=secret)
+    run(signer, "--verify", *key_args, package, signature, input=secret)
+    (feed / "SHA256SUMS").write_text(
+        "".join(f"{digest(file)}  {file.name}\n" for file in (package, path)))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--distribute", action="store_true",
-                        help="Use Developer ID, submit to Apple and sign the feed with the Keychain")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--preflight", action="store_true",
+                      help="Check production settings, signing identity and Sparkle key without uploading")
+    mode.add_argument("--distribute", action="store_true",
+                      help="Use Developer ID, submit to Apple and sign the feed with the Keychain")
     args = parser.parse_args()
     os.chdir(ROOT)
     BUILD.mkdir(exist_ok=True)
     identity = "-"
     build = "1"
     base = "https://updates.invalid/"
-    if args.distribute:
-        identity = os.environ.get("CORMAC_SIGN_IDENTITY", "")
-        profile = os.environ.get("CORMAC_NOTARY_PROFILE", "")
+    team = None
+    if args.distribute or args.preflight:
+        identity, team = signing_identity()
+        profile = notary_profile()
         build = os.environ.get("CORMAC_BUILD_NUMBER", "")
         base = os.environ.get("CORMAC_UPDATE_URL", "")
         account = os.environ.get("CORMAC_SPARKLE_ACCOUNT", "Cormac")
-        url = urlsplit(base)
-        if not (identity.startswith("Developer ID Application: ") and profile
-                and re.fullmatch(r"[1-9][0-9]*", build)
-                and url.scheme == "https" and url.hostname and not url.username
-                and not url.query and not url.fragment and base.endswith("/")):
-            parser.error("Configure a Developer ID, notary profile, positive build number and HTTPS update directory")
+        errors = []
+        if not re.fullmatch(r"[1-9][0-9]*", build):
+            errors.append("set CORMAC_BUILD_NUMBER to a positive integer")
+        if not update_url(base):
+            errors.append("set CORMAC_UPDATE_URL to a credential-free HTTPS directory ending in /")
+        if not account.strip():
+            errors.append("set a nonempty CORMAC_SPARKLE_ACCOUNT")
+        if errors:
+            parser.error(", ".join(errors))
+        for tool in ("notarytool", "stapler"):
+            run("xcrun", "--find", tool)
     with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
         stage = Path(tmp)
         sdk(stage)
-        if args.distribute:
+        if args.distribute or args.preflight:
             public = subprocess.check_output([stage / "bin/generate_keys", "--account", account, "-p"]).strip()
+            if not public:
+                parser.error("No Sparkle signing key available")
+            if args.preflight:
+                print("Local release prerequisites passed. Apple credentials and hosting still need live verification.")
+                return
             key_args = ["--account", account]
             secret = None
         else:
@@ -107,41 +150,25 @@ print(key.publicKey.rawRepresentation.base64EncodedString())
         framework.parent.mkdir(exist_ok=True)
         run("ditto", stage / "Sparkle.framework", framework)
         shutil.copy(stage / "LICENSE", contents / "Resources/Sparkle-LICENSE")
-        sign = ["codesign", "--force", "--sign", identity]
+        sign(app, identity, team, timestamp=args.distribute)
         if args.distribute:
-            sign.extend(["--options", "runtime", "--timestamp"])
-        # Sign nested executables first, preserving the downloader's sandbox.
-        root = framework / "Versions/B"
-        for item in ["XPCServices/Downloader.xpc", "XPCServices/Installer.xpc",
-                     "Autoupdate", "Updater.app"]:
-            run(*sign, "--preserve-metadata=entitlements", root / item)
-        run(*sign, framework)
-        run(*sign, app)
-        run("codesign", "--verify", "--deep", "--strict", app)
-        if args.distribute:
-            upload = stage / "notarize.zip"
-            archive(app, upload)
-            run("xcrun", "notarytool", "submit", upload, "--keychain-profile", profile, "--wait")
-            run("xcrun", "stapler", "staple", app)
-            run("xcrun", "stapler", "validate", app)
-            run("spctl", "--assess", "--type", "execute", app)
+            notarize(app, profile)
         feed = stage / "feed"
         feed.mkdir()
         package = feed / f"Cormac-{version}-{build}-{platform.machine()}.zip"
         archive(app, package)
         run(stage / "bin/generate_appcast", *key_args, "--download-url-prefix", base, feed, input=secret)
-        xml = ET.parse(feed / "appcast.xml")
-        item = xml.find("./channel/item/enclosure")
-        ns = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"
-        if (item is None or item.get("url") != base + package.name or not item.get(ns + "edSignature")
-                or xml.findtext("./channel/" + ns + "bundleIdentifier") != info["CFBundleIdentifier"]):
-            raise SystemExit("Incomplete signed Sparkle feed")
-        (feed / "SHA256SUMS").write_text(f"{digest(package)}  {package.name}\n")
+        verify_feed(feed, package, info, base, stage / "bin/sign_update", key_args, secret)
         dest = BUILD / ("Releases" if args.distribute else "Rehearsals")
         dest.mkdir(exist_ok=True)
         result = Path(tempfile.mkdtemp(prefix=package.stem + "-", dir=dest))
         feed.rename(result / "feed")
         app.rename(result / "Cormac.app")
+        web = result / "Cormac-Web.zip"
+        shutil.copyfile(BUILD / web.name, web)
+        (result / "SHA256SUMS").write_text(
+            "".join(f"{digest(file)}  {file.relative_to(result)}\n" for file in
+                    (web, result / "feed" / package.name, result / "feed/appcast.xml")))
         print(result)
 
 

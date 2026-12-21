@@ -83,6 +83,9 @@ async fn private_web_client_shares_a_live_session_and_can_be_revoked() {
             let resource = get(address, address, path).await;
             assert!(resource.contains(mime) && !resource.contains(key));
             assert!(resource.contains("style-src 'self'"));
+            assert!(resource.contains("frame-ancestors 'none'"));
+            assert!(resource.contains(&format!("connect-src 'self' ws://{address}")));
+            assert!(resource.contains("camera=(self), microphone=(), geolocation=()"));
         }
         let browser_ws = format!("ws://{address}/v1/browser/3");
         assert!(connect_async(&browser_ws).await.is_err());

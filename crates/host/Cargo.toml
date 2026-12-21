@@ -36,6 +36,7 @@ objc2-image-io = "0.3.2"
 
 [target.'cfg(unix)'.dependencies]
 command-fds = "0.3.3"
+libc = "0.2"
 
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]
 image = { version = "0.25", default-features = false, features = ["png","jpeg","webp","bmp","ico","gif","tiff"] }

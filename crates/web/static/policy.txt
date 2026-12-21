@@ -1,0 +1,1 @@
+default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self' https://dns.iroh.link https://*.relay.n0.iroh.link wss://*.relay.n0.iroh.link wss://*.relay.n0.iroh.link. https://*.relay.n0.iroh.link.; img-src 'self' data: blob:; frame-src http: https:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'

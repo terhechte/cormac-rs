@@ -45,9 +45,31 @@ fn client_url(value: &str) -> Result<String, String> {
 
 impl Identity {
     fn open(path: &Path) -> io::Result<Self> {
-        match fs::read(path) {
-            Ok(data) => {
-                let profile: Self = serde_json::from_slice(&data)?;
+        #[cfg(unix)]
+        check_owner(&fs::metadata(path.parent().unwrap())?, 0o022)?;
+        let mut options = fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.custom_flags(
+                windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT,
+            );
+        }
+        match options.open(path) {
+            Ok(file) => {
+                let meta = file.metadata()?;
+                if !meta.is_file() {
+                    return Err(Error::other("Expected a regular devices.json file."));
+                }
+                #[cfg(unix)]
+                check_owner(&meta, 0o077)?;
+                let profile: Self = serde_json::from_reader(io::BufReader::new(file))?;
                 client_url(&profile.client_url).map_err(Error::other)?;
                 Ok(profile)
             }
@@ -76,7 +98,7 @@ impl Identity {
 struct Pending {
     peer: String,
     view: Approval,
-    reply: oneshot::Sender<bool>,
+    reply: oneshot::Sender<PairingDecision>,
 }
 struct Invitation {
     expires: Instant,
@@ -91,12 +113,24 @@ struct Access {
     status: String,
     invite: Option<Invitation>,
     active: HashMap<usize, Connection>,
+    // Connection IDs, never peer keys. Other connections from the same
+    // device must not inherit a one-time grant.
+    temporary: HashMap<usize, String>,
 }
 
 fn random<const N: usize>() -> [u8; N] {
     let mut bytes = [0; N];
     getrandom::fill(&mut bytes).expect("system randomness unavailable");
     bytes
+}
+fn device_name(hello: &Hello) -> String {
+    hello
+        .name
+        .trim()
+        .chars()
+        .filter(|c| c.is_alphanumeric() || " -_.".contains(*c))
+        .take(40)
+        .collect()
 }
 impl Access {
     fn expire(&mut self) {
@@ -121,6 +155,7 @@ impl Access {
                 .map(|(id, name)| TrustedDevice {
                     id: id.clone(),
                     name: name.clone(),
+                    temporary: false,
                     connected: self
                         .active
                         .values()
@@ -129,6 +164,18 @@ impl Access {
                 .collect(),
             ..Default::default()
         };
+        for (id, name) in &self.temporary {
+            if let Some(conn) = self.active.get(id)
+                && conn.close_reason().is_none()
+            {
+                view.trusted.push(TrustedDevice {
+                    id: conn.remote_id().to_string(),
+                    name: name.clone(),
+                    temporary: true,
+                    connected: true,
+                });
+            }
+        }
         if let Some(i) = &self.invite {
             view.seconds = i
                 .expires
@@ -168,14 +215,14 @@ impl Access {
                 self.update(|i| i.client_url = url)?;
                 self.invite = None;
             }
-            DeviceAction::Decide(request, allow) => {
+            DeviceAction::Decide(request, decision) => {
                 let pending = self
                     .invite
                     .as_ref()
                     .and_then(|i| i.pending.as_ref())
                     .filter(|p| p.view.request == request)
                     .ok_or("The pairing request expired.")?;
-                if allow {
+                if decision == PairingDecision::Remember {
                     let peer = pending.peer.clone();
                     let name = pending.view.name.clone();
                     self.update(|i| {
@@ -183,18 +230,21 @@ impl Access {
                     })?;
                 }
                 let pending = self.invite.take().unwrap().pending.unwrap();
-                let _ = pending.reply.send(allow);
+                let _ = pending.reply.send(decision);
             }
             DeviceAction::Revoke(id) => {
-                self.update(|i| {
-                    i.trusted.remove(&id);
-                })?;
+                // Disconnect even if durable removal fails (e.g. disk full).
                 for conn in self
                     .active
                     .values()
                     .filter(|c| c.remote_id().to_string() == id)
                 {
                     conn.close(1u32.into(), b"revoked");
+                }
+                if self.identity.trusted.contains_key(&id) {
+                    self.update(|i| {
+                        i.trusted.remove(&id);
+                    })?;
                 }
             }
             DeviceAction::Enable | DeviceAction::Disable => unreachable!(),
@@ -206,7 +256,7 @@ impl Access {
         &mut self,
         peer: &str,
         hello: &Hello,
-    ) -> Option<(String, Duration, oneshot::Receiver<bool>)> {
+    ) -> Option<(String, Duration, oneshot::Receiver<PairingDecision>)> {
         self.expire();
         let invite = self.invite.as_mut()?;
         if hello.pane.is_some()
@@ -215,13 +265,7 @@ impl Access {
         {
             return None;
         }
-        let name: String = hello
-            .name
-            .trim()
-            .chars()
-            .filter(|c| c.is_alphanumeric() || " -_.".contains(*c))
-            .take(40)
-            .collect();
+        let name = device_name(hello);
         if name.is_empty() {
             return None;
         }
@@ -258,6 +302,7 @@ pub(super) fn offline_view(dir: &Path) -> Devices {
                 id,
                 name,
                 connected: false,
+                temporary: false,
             })
             .collect();
     }
@@ -296,6 +341,7 @@ impl Server {
             status: "Connecting to iroh…".into(),
             invite: None,
             active: HashMap::new(),
+            temporary: HashMap::new(),
         }));
         let state = shared.clone();
         let (stop, rx) = oneshot::channel();
@@ -480,7 +526,9 @@ async fn connection(conn: Connection, service: Service, state: Shared) {
             _ = streams.join_next(), if !streams.is_empty() => {}
         }
     }
-    state.lock().unwrap().active.remove(&id);
+    let mut access = state.lock().unwrap();
+    access.temporary.remove(&id);
+    access.active.remove(&id);
 }
 
 async fn channel(
@@ -498,29 +546,52 @@ async fn channel(
     let Ok(hello) = serde_json::from_slice::<Hello>(&bytes) else {
         return;
     };
-    let trusted = state.lock().unwrap().identity.trusted.contains_key(&peer);
-    if !trusted {
-        let request = state.lock().unwrap().request(&peer, &hello);
-        if let Some((code, ttl, rx)) = request {
-            if send(&mut tx, TEXT, format!("pending:{code}").as_bytes())
-                .await
-                .is_err()
-            {
-                return;
-            }
-            tokio::select! {
-                _=conn.closed()=>return,
-                _=timeout(ttl,rx)=>{}
+    let id = conn.stable_id();
+    let request = {
+        let mut access = state.lock().unwrap();
+        if access.identity.trusted.contains_key(&peer) || access.temporary.contains_key(&id) {
+            None
+        } else {
+            access.request(&peer, &hello)
+        }
+    };
+    let mut once = false;
+    if let Some((code, ttl, rx)) = request {
+        if send(&mut tx, TEXT, format!("pending:{code}").as_bytes())
+            .await
+            .is_err()
+        {
+            return;
+        }
+        tokio::select! {
+            _=conn.closed()=>return,
+            decision=timeout(ttl,rx)=> {
+                once = matches!(decision, Ok(Ok(PairingDecision::Once)));
             }
         }
     }
-    if !state.lock().unwrap().identity.trusted.contains_key(&peer) || conn.close_reason().is_some()
-    {
+    let allowed = {
+        let mut access = state.lock().unwrap();
+        if once && conn.close_reason().is_none() && access.active.contains_key(&id) {
+            access.temporary.insert(id, device_name(&hello));
+            true
+        } else {
+            access.identity.trusted.contains_key(&peer)
+                || (hello.pane.is_some() && access.temporary.contains_key(&id))
+        }
+    };
+    if !allowed || conn.close_reason().is_some() {
         let _ = send(&mut tx, TEXT, b"denied").await;
         let _ = tx.finish();
         return;
     }
-    if send(&mut tx, TEXT, b"ok").await.is_err() {
+    if send(&mut tx, TEXT, if once { b"once" } else { b"ok" })
+        .await
+        .is_err()
+    {
+        if once {
+            conn.close(1u32.into(), b"pairing failed");
+        }
         return;
     }
     reader.set_limit(if hello.pane.is_some() {
@@ -535,6 +606,9 @@ async fn channel(
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         wire::peer(socket, service, format!("iroh/{peer}/{id}")).await;
+        if once {
+            conn.close(0u32.into(), b"session ended");
+        }
     }
 }
 
@@ -556,6 +630,7 @@ mod tests {
             status: String::new(),
             invite: None,
             active: HashMap::new(),
+            temporary: HashMap::new(),
         }
     }
 
@@ -565,6 +640,21 @@ mod tests {
             pane: None,
             name: "Phone".into(),
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_identity_rejects_shared_files_and_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("devices.json");
+        Identity::open(&path).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(Identity::open(&path).is_err());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let link = dir.path().join("other.json");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert!(Identity::open(&link).is_err());
+        assert!(Identity::open(&path).is_ok());
     }
 
     #[test]
@@ -588,15 +678,22 @@ mod tests {
         let _pending = a.request("device", &h).unwrap();
         assert!(a.request("second", &h).is_none());
         let req = a.view().pending.unwrap().request;
-        a.act(DeviceAction::Decide(req.clone(), false)).unwrap();
+        a.act(DeviceAction::Decide(req.clone(), PairingDecision::Deny))
+            .unwrap();
         assert!(a.request("device", &h).is_none());
         a.act(DeviceAction::Invite).unwrap();
         let h = hello(&a.invite.as_ref().unwrap().code);
         let _next = a.request("device", &h).unwrap();
-        assert!(a.act(DeviceAction::Decide(req, true)).is_err());
+        assert!(
+            a.act(DeviceAction::Decide(req, PairingDecision::Remember))
+                .is_err()
+        );
         let req = a.view().pending.unwrap().request;
         a.invite.as_mut().unwrap().expires = Instant::now();
-        assert!(a.act(DeviceAction::Decide(req, true)).is_err());
+        assert!(
+            a.act(DeviceAction::Decide(req, PairingDecision::Remember))
+                .is_err()
+        );
         assert!(a.view().trusted.is_empty());
     }
 
@@ -645,6 +742,48 @@ mod tests {
         assert_eq!(rx.read().await.unwrap().1, b"denied");
 
         let (_tx, mut rx) = open(&conn, hello(&ticket)).await;
+        assert!(rx.read().await.unwrap().1.starts_with(b"pending:"));
+        let approval = state.lock().unwrap().view().pending.unwrap();
+        state
+            .lock()
+            .unwrap()
+            .act(DeviceAction::Decide(
+                approval.request,
+                PairingDecision::Once,
+            ))
+            .unwrap();
+        assert_eq!(rx.read().await.unwrap().1, b"once");
+        assert!(
+            String::from_utf8(rx.read().await.unwrap().1)
+                .unwrap()
+                .contains("Snapshot")
+        );
+        assert!(access(dir.path()).identity.trusted.is_empty());
+        assert!(state.lock().unwrap().view().trusted[0].temporary);
+        let (_second, mut duplicate) = open(&conn, hello(&ticket)).await;
+        assert_eq!(duplicate.read().await.unwrap().1, b"denied");
+        let (_browser, mut pane) = open(
+            &conn,
+            Hello {
+                pane: Some(999),
+                ..hello("")
+            },
+        )
+        .await;
+        assert_eq!(pane.read().await.unwrap().1, b"ok");
+
+        // A fresh connection with the exact same device key must still pair.
+        state.lock().unwrap().act(DeviceAction::Invite).unwrap();
+        let next = client.connect(address.clone(), ALPN).await.unwrap();
+        let (_tx, mut other) = open(&next, hello(&ticket)).await;
+        assert_eq!(other.read().await.unwrap().1, b"denied");
+        conn.close(0u32.into(), b"done");
+        while !state.lock().unwrap().view().trusted.is_empty() {
+            tokio::task::yield_now().await;
+        }
+        let conn = next;
+        let ticket = state.lock().unwrap().invite.as_ref().unwrap().code.clone();
+        let (_tx, mut rx) = open(&conn, hello(&ticket)).await;
         let pending = rx.read().await.unwrap().1;
         let approval = state.lock().unwrap().view().pending.unwrap();
         assert_eq!(pending, format!("pending:{}", approval.code).into_bytes());
@@ -656,7 +795,10 @@ mod tests {
         state
             .lock()
             .unwrap()
-            .act(DeviceAction::Decide(approval.request, true))
+            .act(DeviceAction::Decide(
+                approval.request,
+                PairingDecision::Remember,
+            ))
             .unwrap();
         assert_eq!(rx.read().await.unwrap().1, b"ok");
         assert!(

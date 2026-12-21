@@ -6,7 +6,7 @@ Cormac keeps terminals, ACP agents, file browsers, image previews and web pages 
 
 Keep the two Rust checkouts adjacent as `Rust/Cormac` and `Rust/hyperUI`. Use the matching hyperUI changes in `crates/hui-acp`, `crates/hui-design` and `src/terminal`, including `src/terminal/search.rs`. The workspace uses the Bevy 0.20.1 patches in hyperUI’s `third_party`. Swift Cormac and its profile are independent.
 
-With the macOS command line tools and a current stable Rust toolchain installed, run these from this directory.
+With Xcode 26 or newer selected for Icon Composer and a current stable Rust toolchain installed, run these from this directory.
 
 ```sh
 export PATH="$HOME/.cargo/bin:$PATH"
@@ -16,7 +16,7 @@ export PATH="$HOME/.cargo/bin:$PATH"
 
 The script builds an ad-hoc signed development app. Pass `release` for an optimized build. You can also use `cargo run --locked -- /path/to/project`. The optional folder seeds a new profile and defaults to your home directory. Subsequent launches restore the saved workspace. Use the **+** beside the project tabs to open another folder.
 
-The Mac app and web client use the original Swift Cormac artwork. See [Mac distribution and update testing](packaging/README.md) for a local release rehearsal, Developer ID signing, notarization and Sparkle updates.
+The app uses Swift Cormac’s original Icon Composer bundle. Run `./sign.sh` after building to sign `Build/Cormac.app` locally with Developer ID. See [Mac distribution and update testing](packaging/README.md) for a local release rehearsal, Developer ID signing, notarization and Sparkle updates.
 
 ### Workspace recovery
 
@@ -86,8 +86,8 @@ The build flag `--web` refreshes and bundles the browser client. Use `release --
 1. Choose **Remote Devices** from the command palette on the host. Choose **Enable iroh**. The app contacts the n0 discovery and relay services and shows its connection status. Leave this host awake with Cormac running.
 2. On the other device, open the static client as described below. On the host, click **Pair device**. The invitation expires after three minutes and accepts one pairing request. Closing the pairing panel cancels an outstanding invitation.
 3. Choose **Scan QR code** in the web client and point the camera at the host. The scanner decodes frames locally. You can also use **Copy invitation** on the host and paste it into the client. When a trusted client URL is configured, your phone’s camera can open the link directly.
-4. Name the device and click **Pair**. Compare the six digits on both screens. Only choose **Approve device** on the host when they match and you initiated the connection. **Deny** cancels the invitation. **Approving grants full workspace access, including shell commands and files.**
-5. To return, open the same client site in the same browser profile. Choose **Connect** beside the saved host identifier. If you quit Cormac, enable iroh again after restarting. The trust list survives a restart.
+4. Name the device and click **Pair**. Compare the six digits on both screens. Approve only if you initiated the connection and the codes match. **Allow once** grants access until this connection ends. Reloading, switching networks after a disconnect or closing the tab may require pairing again. **Remember** allows future connections. **Deny** cancels the invitation. **Both approval options give full access to the shell, files, agents and shared browser sessions.**
+5. To return after choosing **Remember**, open the same client site in the same browser profile. Choose **Connect** beside the saved host identifier. If you quit Cormac, enable iroh again after restarting. The trust list survives a restart.
 
 Use **Revoke** on the host to disconnect that device and remove its authorization, including while remote access is off. **Forget** in the browser deletes the local identity for that host. Use both when retiring a device. **Turn off remote** disconnects iroh without stopping a separate loopback web client. **Stop Web Access** stops both. Hiding the native window keeps the sessions running.
 
@@ -103,11 +103,11 @@ Open [the local client](http://127.0.0.1:8765/) on that computer. The static ser
 
 #### Configure a phone camera link later
 
-Deploy the **contents** of `Build/Cormac-Web.zip` at a dedicated HTTPS origin that you control. The files work at the site root or under a directory. Serve JavaScript as JavaScript and the two `.bin` files as ordinary binary files. The client decompresses the WebAssembly itself. No server API, reverse proxy, session data or secret key goes into this deployment. Update the static files together with the native application.
+Deploy the **contents** of `Build/Cormac-Web.zip` at a dedicated HTTPS origin that you control. The files work at the site root or under a directory. Serve JavaScript as JavaScript and the two `.bin` files as ordinary binary files. The client decompresses the WebAssembly itself. No server API, reverse proxy, session data or secret key goes into this deployment. Update the static files together with the native application. The ZIP includes `_headers` for compatible hosts. Apply those HTTP response headers through your server configuration if your host ignores the file. Verify the headers on the deployed page. See [security and access](SECURITY.md).
 
 In **Remote Devices → Set client URL…**, enter the HTTPS directory, for example `https://your-site.example/cormac/`, and save. Choose **Pair device** to generate a link. Select the URL with **⌘A**, delete it and save an empty value to return to in-app scanning. Keep the site free of third-party scripts. Code served by that origin can use paired credentials. Changing the URL does not revoke devices paired through a previous deployment.
 
-The browser stores a private iroh identity per paired host in IndexedDB. Clearing site data or switching browsers requires pairing again. The host stores its identity and trusted public keys in `devices.json` in the private profile directory. Keep this file private and out of shared folders. QR invitations are short-lived and kept in memory. An invitation in a link uses the URL fragment. Treat it as sensitive until it expires.
+For remembered devices the browser stores a private iroh identity per host in IndexedDB. Clearing site data or switching browsers requires pairing again. The host stores its identity and trusted public keys in `devices.json` in the private profile directory. Keep this file private and out of shared folders. QR invitations are short-lived and kept in memory. An invitation in a link uses the URL fragment. Treat it as sensitive until it expires.
 
 #### Transport
 
