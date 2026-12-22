@@ -2,9 +2,11 @@
 
 Cormac keeps terminals, ACP agents, file browsers, image previews and web pages side by side in a horizontal workspace. Each project has a folder, a tab, a selected pane and an optional Quick Terminal. The host owns the processes. On macOS, closing the window hides the app and leaves work running. Click Cormac in the Dock to return. Use **⌘Q** to save and shut down.
 
+This Rust version of Cormac uses a separate profile from the [original Swift version](https://github.com/terhechte/Cormac).
+
 ## Run
 
-Keep the two Rust checkouts adjacent as `Rust/Cormac` and `Rust/hyperUI`. Use the matching hyperUI changes in `crates/hui-acp`, `crates/hui-design` and `src/terminal`, including `src/terminal/search.rs`. The workspace uses the Bevy 0.20.1 patches in hyperUI’s `third_party`. Swift Cormac and its profile are independent.
+Keep the two Rust checkouts adjacent as `Rust/cormac-rs` and `Rust/hyperUI`. Use the matching hyperUI changes in `crates/hui-acp`, `crates/hui-design` and `src/terminal`, including `src/terminal/search.rs`. The workspace uses the Bevy 0.20.1 patches in hyperUI’s `third_party`.
 
 With Xcode 26 or newer selected for Icon Composer and a current stable Rust toolchain installed, run these from this directory.
 
