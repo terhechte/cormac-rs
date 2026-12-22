@@ -115,6 +115,7 @@ header {
 }
 nav {
   position: absolute;
+  width: max-content;
   left: 50%;
   transform: translateX(-50%);
   gap: 38px;
@@ -221,7 +222,7 @@ em {
   font-size: clamp(19px, 1.52vw, 23px);
   line-height: 1.48;
   color: var(--muted);
-  max-width: 29em;
+  max-width: 32em;
   letter-spacing: -0.028em;
   margin: 23px auto 0;
   text-wrap: balance;
@@ -238,6 +239,7 @@ em {
 .showcase {
   position: relative;
   display: block;
+  overflow: hidden;
   width: min(78%, 1110px);
   border-radius: 16px;
   margin: 66px auto 0;
@@ -253,6 +255,128 @@ em {
 .showcase img {
   width: 100%;
   border-radius: inherit;
+}
+.scenes {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: fit-content;
+  max-width: 98%;
+  margin: 24px auto 21px;
+  padding: 3px 6px;
+  border-radius: 22px;
+  background: #f5f8ffed;
+}
+.scenes:not([hidden]) + .showcase {
+  margin-top: 0;
+}
+.scenes button {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 10px;
+  color: #49556b;
+  font-size: 14px;
+  font-weight: 550;
+  white-space: nowrap;
+}
+.scenes svg {
+  width: 17px;
+  height: 17px;
+}
+.scenes button:hover,
+.scenes button[aria-pressed='true'] {
+  color: var(--blue);
+}
+.scenes [aria-pressed='false'] span {
+  visibility: hidden;
+}
+.scenes [aria-pressed='true']::after,
+.scenes [data-scene] span {
+  content: '';
+  position: absolute;
+  inset: auto 8px 0;
+  height: 2px;
+  border-radius: 2px;
+  background: #cedcff;
+}
+.scenes [data-scene] span {
+  z-index: 1;
+  background: var(--blue);
+  transform-origin: left;
+}
+.scenes .playback {
+  border-radius: 50%;
+  background: #e4ecfc;
+  padding: 8px;
+}
+#preview-copy {
+  color: #424a60;
+  font-size: clamp(14px, 1.25vw, 18px);
+  margin: 36px auto 0;
+  width: 89%;
+  text-wrap: balance;
+}
+/* Keep the tab bar and footer fixed while the full-width strip moves. */
+.preview-layers,
+.card-strip,
+.track,
+.shade,
+.overlay,
+.selected-project,
+.filtered,
+.typing,
+.target-card {
+  position: absolute;
+  inset: 0;
+}
+.card-strip {
+  clip-path: inset(6% 0 4.9%);
+  background: #0c0c0e;
+}
+.track {
+  background: url(media/workspace.webp) center / cover;
+}
+.track .fourth-card {
+  position: absolute;
+  left: 100%;
+  top: 7.38%;
+  width: 37.879%;
+  border-radius: 2%;
+}
+.shade,
+.overlay,
+.selected-project,
+.target-card,
+.filtered {
+  opacity: 0;
+}
+.shade {
+  background: #030712a8;
+}
+.overlay {
+  inset: 13% 9% auto;
+  overflow: hidden;
+  border-radius: 1.1cqw;
+  box-shadow: 0 12px 40px #0007;
+}
+.target-card {
+  inset: 18.9% 50.8% 65.7% 26.8%;
+  border: 2px solid #ffcc58;
+  box-shadow: 0 0 16px #ffcd5966;
+  border-radius: 0.7cqw;
+}
+.search {
+  top: 17%;
+}
+.typing {
+  inset: 25% auto auto 6.35%;
+  width: 16%;
+  height: 10%;
+  transform-origin: right;
+  background: #18181e;
 }
 .zoom {
   opacity: 0;
@@ -468,7 +592,6 @@ kbd {
 }
 #faq {
   align-items: start;
-  border: 0;
 }
 .questions summary {
   font-size: 19px;
@@ -480,6 +603,57 @@ kbd {
 code {
   font-size: 0.92em;
   overflow-wrap: anywhere;
+}
+.source-link {
+  color: var(--blue);
+  font-weight: 550;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+#linux-windows {
+  display: grid;
+  grid-template-columns: 1.12fr 1fr;
+  align-items: center;
+  gap: 8%;
+  border: 0;
+}
+#linux-windows p {
+  margin-top: 16px;
+  color: var(--muted);
+  font-size: 17px;
+  line-height: 1.6;
+}
+#linux-windows h3 {
+  margin: 0;
+  font-size: 23px;
+  letter-spacing: -0.04em;
+  font-weight: 590;
+}
+#linux-windows h3 + p {
+  margin-top: 6px;
+}
+#linux-windows p + h3 {
+  border-top: 1px solid var(--rule);
+  padding-top: 24px;
+  margin-top: 24px;
+}
+#linux-windows pre {
+  background: #19191b;
+  color: white;
+  padding: 18px 22px;
+  border-radius: 12px;
+  margin: 20px 0 0;
+  font-size: 17px;
+}
+#linux-windows pre::before {
+  content: '>';
+  color: #5ee5ad;
+  margin-right: 12px;
+}
+#download .source-link {
+  display: inline-block;
+  font-size: 15px;
+  margin-top: 22px;
 }
 #download {
   text-align: center;
@@ -623,11 +797,35 @@ dialog::backdrop {
   nav {
     gap: 24px;
   }
+  #preview-copy {
+    min-height: 3em;
+  }
   .intro p {
     max-width: 26em;
   }
 }
 @media (max-width: 760px) {
+  .scenes {
+    gap: 0;
+    margin: 15px auto 14px;
+  }
+  .scenes button {
+    font-size: 13px;
+    padding-inline: 8px;
+    gap: 4px;
+  }
+  .overlay {
+    left: 3%;
+    right: 3%;
+  }
+  .search {
+    right: -53%;
+    mask-image: linear-gradient(90deg, black 55%, transparent 64.7%);
+  }
+  #preview-copy {
+    min-height: 3em;
+    margin-top: 26px;
+  }
   header {
     height: 72px;
   }
@@ -718,7 +916,8 @@ dialog::backdrop {
   }
   .tour,
   #shortcuts,
-  #faq {
+  #faq,
+  #linux-windows {
     grid-template-columns: 1fr;
     gap: 36px;
   }
@@ -740,7 +939,8 @@ dialog::backdrop {
     font-size: 18px;
     padding: 20px 0;
   }
-  details p {
+  details p,
+  #linux-windows p {
     font-size: 16px;
   }
   .switch {
@@ -804,6 +1004,12 @@ dialog::backdrop {
   }
 }
 @media (max-width: 365px) {
+  #preview-copy {
+    min-height: 4.5em;
+  }
+  .scenes [data-scene] svg {
+    display: none;
+  }
   .actions {
     flex-direction: column;
   }

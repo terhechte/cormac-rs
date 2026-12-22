@@ -11,8 +11,9 @@
     <meta name="theme-color" content="#ffffff" />
     <link rel="icon" href="media/icon.png" />
     <link rel="preload" href="media/inter.woff2" as="font" type="font/woff2" crossorigin />
-    <link rel="stylesheet" href="styles.css" />
-    <script defer src="site.js"></script>
+    <link rel="stylesheet" href="styles.css?v=3" />
+    <script defer src="site.js?v=2"></script>
+    <script defer src="preview.js?v=2"></script>
   </head>
   <body>
     <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -48,6 +49,11 @@
         <rect x="14" y="14" width="7" height="7" rx="1.5" />
       </symbol>
       <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6" /></symbol>
+      <symbol id="magnifier" viewBox="0 0 24 24">
+        <circle cx="10" cy="10" r="7" />
+        <path d="m15 15 6 6" />
+      </symbol>
+      <symbol id="pause" viewBox="0 0 24 24"><path stroke-width="4" d="M8 5v14m8-14v14" /></symbol>
     </svg>
     <header id="top" class="wrap">
       <a class="brand" href="#top">
@@ -58,6 +64,7 @@
         <a href="#features">Features</a>
         <a href="#shortcuts">Shortcuts</a>
         <a href="#faq">FAQ</a>
+        <a href="#linux-windows">Linux &amp; Windows</a>
       </nav>
       <a class="button small" href="#download">
         Download
@@ -76,7 +83,10 @@
             Your tools,
             <em>side by side.</em>
           </h1>
-          <p>Cormac brings your terminal, coding agents, and browser together in one scrollable workspace.</p>
+          <p>
+            Cormac puts terminals, coding agents, and previews in cards. Jump to any card with the minimap or
+            search prompts across projects.
+          </p>
           <div class="actions">
             <a
               class="button primary"
@@ -93,7 +103,29 @@
             </button>
           </div>
         </div>
-        <button class="showcase" data-image="workspace" aria-label="Enlarge the Cormac workspace screenshot">
+        <div class="scenes" role="group" aria-label="Workspace animation" hidden>
+          <button data-scene="cards" aria-pressed="true">
+            <svg aria-hidden="true"><use href="#panes" /></svg>
+            Cards
+          </button>
+          <button data-scene="map" aria-pressed="false">
+            <svg aria-hidden="true"><use href="#grid" /></svg>
+            Minimap
+          </button>
+          <button data-scene="search" aria-pressed="false">
+            <svg aria-hidden="true"><use href="#magnifier" /></svg>
+            Prompt search
+          </button>
+          <button class="playback" aria-label="Pause animation">
+            <svg aria-hidden="true"><use href="#pause" /></svg>
+          </button>
+        </div>
+        <button
+          class="showcase"
+          data-image="workspace"
+          aria-label="Enlarge the Cormac preview"
+          aria-describedby="preview-copy"
+        >
           <img
             src="media/workspace.webp"
             width="2640"
@@ -101,10 +133,27 @@
             alt="The Pulse project in Cormac with a test run, the agent’s file edits and a live dashboard side by side."
             fetchpriority="high"
           />
+          <span class="preview-layers" aria-hidden="true" hidden>
+            <span class="card-strip">
+              <span class="track"><img class="fourth-card" src="media/file-card.webp" alt="" /></span>
+            </span>
+            <span class="shade"></span>
+            <span class="overlay map">
+              <img src="media/minimap.webp" alt="" />
+              <img class="selected-project" src="media/pulse.webp" alt="" />
+              <span class="target-card"></span>
+            </span>
+            <span class="overlay search">
+              <img src="media/search.webp" alt="" />
+              <img class="filtered" src="media/atlas.webp" alt="" />
+              <span class="typing"></span>
+            </span>
+          </span>
           <span class="zoom">
             <svg aria-hidden="true"><use href="#expand" /></svg>
           </span>
         </button>
+        <p id="preview-copy" hidden></p>
       </section>
       <section class="wrap section" id="features">
         <div class="eyebrow">The workspace</div>
@@ -245,10 +294,38 @@
           <details>
             <summary>Does Cormac run on Windows and Linux?</summary>
             <p>
-              Yes. The download here is for Apple silicon Macs. Windows and Linux currently require building
-              from the Rust source with the matching hyperUI checkout alongside it.
+              Yes. The Mac download is for Apple silicon. On Linux and Windows,
+              <a class="source-link" href="#linux-windows">build Cormac from source</a>.
             </p>
           </details>
+        </div>
+      </section>
+      <section id="linux-windows" class="section wrap" aria-labelledby="source-title">
+        <div>
+          <div class="eyebrow">Build from source</div>
+          <h2 id="source-title">Linux &amp; Windows</h2>
+          <p>
+            To run Cormac on Linux or Windows, clone both the Cormac and hyperUI repositories with Git.
+            Put them in the same parent folder, for example <code>Rust/Cormac</code> and
+            <code>Rust/hyperUI</code>.
+          </p>
+          <p>
+            Install the tools for your platform, then run this command in the <code>Cormac</code> folder to
+            build and launch the app.
+          </p>
+          <pre><code>cargo run --locked</code></pre>
+        </div>
+        <div class="requirements">
+          <h3>Linux</h3>
+          <p>
+            Install stable Rust, a C/C++ toolchain, Fontconfig, and pkg-config. Use X11 or XWayland
+            with a working graphics driver and a desktop portal for file dialogs.
+          </p>
+          <h3>Windows</h3>
+          <p>
+            On Windows 11 or a recent version of Windows 10, install stable Rust with the MSVC toolchain,
+            Visual Studio C++ Build Tools, and the Windows SDK.
+          </p>
         </div>
       </section>
       <section id="download">
@@ -264,6 +341,7 @@
           Download for Mac
         </a>
         <p>Version 0.1.0 &nbsp;·&nbsp; Apple silicon &nbsp;·&nbsp; 77 MB</p>
+        <a class="source-link" href="#linux-windows">Linux &amp; Windows build instructions ↑</a>
       </section>
     </main>
     <footer class="wrap">

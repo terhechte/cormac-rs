@@ -130,6 +130,9 @@ const titles = {
   files: 'Browser and Files cards',
   agent: 'Reviewing agent activity',
   minimap: 'All projects at a glance',
+  search: 'Prompts from Atlas, Pulse, and Relay',
+  atlas: 'Traffic prompts in Atlas',
+  pulse: 'Choose a card in Pulse',
   commands: 'Command palette',
 };
 function showMedia(id, isVideo) {
@@ -155,8 +158,8 @@ function showMedia(id, isVideo) {
       if (id === 'workspace' && dialog.open && media.isConnected) showMedia('agent', true);
     });
   } else {
-    media.alt = document.querySelector('[data-image="' + id + '"] img').alt;
     media.src = 'media/' + id + '.webp';
+    media.alt = document.querySelector('img[src="media/' + id + '.webp"]').alt || titles[id];
     media.addEventListener('click', (event) => {
       const x = event.offsetX / media.width;
       const y = event.offsetY / media.height;
